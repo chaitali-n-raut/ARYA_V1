@@ -42,7 +42,7 @@ export const StudentLayout: React.FC<Props> = ({
 
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
-    { id: 'readiness', label: 'Readiness AI', icon: <TrendingUp className="w-4 h-4" />, badge: 'XAI' },
+    { id: 'readiness', label: 'Readiness', icon: <TrendingUp className="w-4 h-4" /> },
     { id: 'skillgap', label: 'Skill Gaps', icon: <Target className="w-4 h-4" /> },
     { id: 'careerpaths', label: 'Career Paths', icon: <Compass className="w-4 h-4" /> },
     { id: 'roadmap', label: 'Learning Roadmap', icon: <Milestone className="w-4 h-4" /> },
@@ -66,10 +66,10 @@ export const StudentLayout: React.FC<Props> = ({
         <div className="p-5 border-b border-[#E4ECEA] dark:border-[#1F333A]">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-[#EAF7F8] dark:bg-[#153430] text-[#2EA396] dark:text-[#58BDB2] font-bold flex items-center justify-center text-sm border border-[#58BDB2]/30 dark:border-[#27665E]">
-              {student.Full_Name.split(' ').map((n) => n[0]).join('')}
+              {currentUser.name.trim().split(/\s+/).map((n) => n[0]).join('')}
             </div>
             <div className="overflow-hidden">
-              <h3 className="text-sm font-bold text-[#263238] dark:text-[#F1F5F9] truncate">{student.Full_Name}</h3>
+              <h3 className="text-sm font-bold text-[#263238] dark:text-[#F1F5F9] truncate">{currentUser.name}</h3>
               <p className="text-[11px] font-mono text-[#687572] dark:text-[#94A3B8] truncate">{student.Student_ID}</p>
             </div>
           </div>

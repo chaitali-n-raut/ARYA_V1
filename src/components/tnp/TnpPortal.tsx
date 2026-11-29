@@ -1,8 +1,15 @@
-import React, { useState, useMemo } from 'react';
-import { User, PlacementDrive, StudentRecord, JobApplication } from '../../types';
+import React, { useState, useMemo, useEffect } from 'react';
+import { User, PlacementDrive, StudentRecord, JobApplication, ApplicationStatus, RegistrationQuestion, RegistrationQuestionType } from '../../types';
 import { placementService } from '../../services/placementService';
 import { studentService } from '../../services/studentService';
-import { readinessService } from '../../services/readinessService';
+import { dataService } from '../../services/dataService';
+import { authService } from '../../services/authService';
+import { apiClient } from '../../services/apiClient';
+import { useDataVersion } from '../../services/dataEvents';
+import { formatRegistrationAnswer, registrationSpreadsheetColumns } from '../../services/registrationSpreadsheet';
+import { ConfirmDialog, ConfirmState } from '../common/ConfirmDialog';
+import { RecruiterAccessPanel } from './RecruiterAccessPanel';
+import { OpportunityManagement } from './OpportunityManagement';
 import {
   Building2,
   Briefcase,
@@ -28,6 +35,7 @@ import {
   ArrowRight,
   ShieldCheck,
   ChevronDown,
+  RefreshCw,
   Clock,
   Award
 } from 'lucide-react';
@@ -36,7 +44,7 @@ interface Props {
   currentUser: User;
 }
 
-type TnpTab = 'drives' | 'applications' | 'eligibility' | 'announcements';
+type TnpTab = 'drives' | 'applications' | 'registrationSpreadsheet' | 'eligibility' | 'recruiters' | 'opportunities' | 'announcements';
 
 const ALL_BRANCHES = [
   'Computer Science & Engineering',
@@ -51,6 +59,22 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
   const [drives, setDrives] = useState<PlacementDrive[]>(placementService.getAllDrives());
   const [applications, setApplications] = useState<JobApplication[]>(placementService.getAllApplications());
   const [students, setStudents] = useState<StudentRecord[]>(studentService.getAllStudents());
+  const [facultyUsers, setFacultyUsers] = useState<User[]>([]);
+  const dataVersion = useDataVersion();
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  const [formPublish, setFormPublish] = useState(true);
+  const [formEligibilityNotes, setFormEligibilityNotes] = useState('');
+  const [formMinAttendance,setFormMinAttendance]=useState<number|null>(null);
+  const [formRegistrationStart,setFormRegistrationStart]=useState('');
+  const [formRegistrationTitle,setFormRegistrationTitle]=useState('Placement Registration Form');
+  const [formRegistrationInstructions,setFormRegistrationInstructions]=useState('Complete all required fields and review your answers before submission.');
+  const [formRegistrationQuestions,setFormRegistrationQuestions]=useState<RegistrationQuestion[]>([]);
+  const [formQuestionLabel,setFormQuestionLabel]=useState('');
+  const [formQuestionType,setFormQuestionType]=useState<RegistrationQuestionType>('short_answer');
+  const [formQuestionRequired,setFormQuestionRequired]=useState(true);
+  const [formQuestionOptions,setFormQuestionOptions]=useState('');
+  const [formRequireResume,setFormRequireResume]=useState(true);
+  const [showRegistrationPreview,setShowRegistrationPreview]=useState(false);
 
   // Drive Filters & Search
   const [driveSearch, setDriveSearch] = useState('');
@@ -60,6 +84,12 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
   const [appDriveFilter, setAppDriveFilter] = useState<string>('all');
   const [appStatusFilter, setAppStatusFilter] = useState<string>('all');
   const [appSearch, setAppSearch] = useState('');
+  const [detailsApp, setDetailsApp] = useState<JobApplication | null>(null);
+  const [spreadsheetDriveId, setSpreadsheetDriveId] = useState('');
+  const [spreadsheetSearch, setSpreadsheetSearch] = useState('');
+  const [spreadsheetStatus, setSpreadsheetStatus] = useState('all');
+  const [spreadsheetSort, setSpreadsheetSort] = useState<{key:string;direction:'asc'|'desc'}>({key:'submittedAt',direction:'desc'});
+  const [spreadsheetRefreshing, setSpreadsheetRefreshing] = useState(false);
 
   // Institutional Eligibility Policy Configurator
   const [policyMinCgpa, setPolicyMinCgpa] = useState<number>(7.0);
@@ -80,22 +110,25 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
   const [formMaxBacklogs, setFormMaxBacklogs] = useState(0);
   const [formGraduationYear, setFormGraduationYear] = useState(2026);
   const [formAllowedBranches, setFormAllowedBranches] = useState<string[]>([...ALL_BRANCHES]);
-  const [formLocation, setFormLocation] = useState('Bangalore / Hybrid');
-  const [formDriveDate, setFormDriveDate] = useState('2026-11-15');
-  const [formDeadline, setFormDeadline] = useState('2026-11-05');
+  const [formLocation, setFormLocation] = useState('');
+  const [formDriveDate, setFormDriveDate] = useState('');
+  const [formDeadline, setFormDeadline] = useState('');
   const [formOpenings, setFormOpenings] = useState(25);
-  const [formSkills, setFormSkills] = useState('Java, Spring Boot, Data Structures, SQL, Communication');
-  const [formRounds, setFormRounds] = useState('Round 1: Online Technical Assessment\nRound 2: Technical Interview\nRound 3: HR & Fitment Discussion');
+  const [formSkills, setFormSkills] = useState('');
+  const [formRounds, setFormRounds] = useState('');
   const [formBond, setFormBond] = useState('No Service Bond');
   const [formStatus, setFormStatus] = useState<'Active' | 'Upcoming' | 'Closed'>('Active');
   const [formDescription, setFormDescription] = useState('');
 
   // Modal: View Eligible Cohort for a Drive
   const [inspectDrive, setInspectDrive] = useState<PlacementDrive | null>(null);
+  const [showIneligible, setShowIneligible] = useState(false);
+  const [inspectEligibility, setInspectEligibility] = useState<Record<string, { eligible: boolean; reasons: string[] }> | null>(null);
+  const [inspectEligibilityLoading, setInspectEligibilityLoading] = useState(false);
 
   // Modal: Update Applicant Status
   const [selectedApp, setSelectedApp] = useState<JobApplication | null>(null);
-  const [newAppStatus, setNewAppStatus] = useState<JobApplication['status']>('Shortlisted');
+  const [newAppStatus, setNewAppStatus] = useState<ApplicationStatus>('Under Review');
   const [newAppNotes, setNewAppNotes] = useState('');
 
   // Broadcast Announcement Form
@@ -112,11 +145,32 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
+  const handleInspectDrive = async (drive: PlacementDrive) => {
+    setInspectDrive(drive);
+    setShowIneligible(false);
+    setInspectEligibility(null);
+    setInspectEligibilityLoading(true);
+    try {
+      const result = await apiClient.driveEligibility(drive.id);
+      setInspectEligibility(result.eligibilityResults);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not load drive eligibility.');
+    } finally {
+      setInspectEligibilityLoading(false);
+    }
+  };
+
   const refreshData = () => {
     setDrives(placementService.getAllDrives());
     setApplications(placementService.getAllApplications());
     setStudents(studentService.getAllStudents());
   };
+
+  useEffect(() => {
+    refreshData();
+    authService.getRegisteredUsers('faculty').then(setFacultyUsers).catch(() => setFacultyUsers([]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dataVersion]);
 
   // ---------------- INSTITUTIONAL METRICS (Authorized Dynamic Calculations) ----------------
   const filteredCohort = useMemo(() => {
@@ -126,19 +180,17 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
     });
   }, [students, policyBranchFilter]);
 
-  const totalCohortCount = students.length;
-  const selectedMetricDrive = inspectDrive || drives.find((drive) => !drive.isDemo && drive.status === 'Active');
-  const eligibleStudents = selectedMetricDrive
-    ? students.filter((student) => placementService.checkEligibility(student, selectedMetricDrive).eligible)
-    : [];
-  const eligibleCohortCount = eligibleStudents.length;
+  const totalCohortCount = filteredCohort.length;
+  const eligibleCohortCount = filteredCohort.filter(
+    (s) => s.Backlogs <= policyMaxBacklogs && s.CGPA >= policyMinCgpa
+  ).length;
   const highTierReadyCount = filteredCohort.filter(
-    (student) => readinessService.evaluateStudentReadiness(student).tier === 'High Placement Readiness'
+    (s) => s.Backlogs === 0 && s.CGPA >= 8.5
   ).length;
   const remedialCount = filteredCohort.filter((s) => s.Backlogs > 0).length;
-  const activeDrives = drives.filter((drive) => !drive.isDemo && drive.status === 'Active');
-  const activeDriveIds = new Set(activeDrives.map((drive) => drive.id));
-  const activeDriveApplications = applications.filter((application) => activeDriveIds.has(application.driveId));
+
+  const stats = useMemo(() => placementService.getStats(students, applications), [students, applications, drives]);
+  const hasAnyData = students.length > 0 || drives.length > 0 || applications.length > 0;
 
   // ---------------- DRIVE MANAGEMENT ----------------
   const handleOpenCreateModal = () => {
@@ -147,19 +199,24 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
     setFormRole('');
     setFormPackage('');
     setFormJobType('Full-time');
-    setFormMinCgpa(7.0);
+    setFormMinCgpa(0);
     setFormMaxBacklogs(0);
-    setFormGraduationYear(2026);
+    setFormGraduationYear(new Date().getFullYear());
     setFormAllowedBranches([...ALL_BRANCHES]);
-    setFormLocation('Bangalore / Hybrid');
-    setFormDriveDate(new Date(Date.now() + 14 * 86400000).toISOString().split('T')[0]);
-    setFormDeadline(new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0]);
-    setFormOpenings(20);
-    setFormSkills('Data Structures, Algorithms, Problem Solving, Full-Stack');
-    setFormRounds('Round 1: Online Coding Assessment\nRound 2: Technical & Core Engineering\nRound 3: HR & Management Discussion');
-    setFormBond('No Service Bond');
+    setFormLocation('');
+    setFormDriveDate('');
+    setFormDeadline('');
+    setFormRegistrationStart(new Date().toISOString().slice(0,10));
+    setFormMinAttendance(null);
+    setFormRegistrationTitle('Placement Registration Form');setFormRegistrationInstructions('Complete all required fields and review your answers before submission.');setFormRegistrationQuestions([]);setFormQuestionLabel('');setFormQuestionOptions('');setFormQuestionRequired(true);setFormQuestionType('short_answer');setFormRequireResume(true);setShowRegistrationPreview(false);
+    setFormOpenings(1);
+    setFormSkills('');
+    setFormRounds('');
+    setFormBond('');
     setFormStatus('Active');
     setFormDescription('');
+    setFormEligibilityNotes('');
+    setFormPublish(true);
     setShowDriveModal(true);
   };
 
@@ -176,19 +233,29 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
     setFormLocation(drive.location);
     setFormDriveDate(drive.driveDate);
     setFormDeadline(drive.applicationDeadline);
+    setFormRegistrationStart(drive.registrationStart||'');setFormMinAttendance(drive.eligibility.minAttendance??null);setFormRegistrationTitle(drive.registrationFormTitle||`${drive.companyName} Registration Form`);setFormRegistrationInstructions(drive.registrationInstructions||'');setFormRegistrationQuestions(drive.registrationQuestions||[]);setFormRequireResume(drive.requireResume!==false);setShowRegistrationPreview(false);
     setFormOpenings(drive.totalOpenings);
     setFormSkills(drive.requiredSkills.join(', '));
-    setFormRounds(drive.selectionProcess ? drive.selectionProcess.join('\n') : 'Round 1: Online Assessment\nRound 2: Technical Interview');
-    setFormBond(drive.bondDetails || 'No Service Bond');
+    setFormRounds(drive.selectionProcess ? drive.selectionProcess.join('\n') : '');
+    setFormBond(drive.bondDetails || '');
     setFormStatus(drive.status || 'Active');
     setFormDescription(drive.description);
+    setFormEligibilityNotes(drive.eligibilityNotes || '');
+    setFormPublish(drive.published);
     setShowDriveModal(true);
   };
 
-  const handleSaveDrive = (e: React.FormEvent) => {
+  const addRegistrationQuestion=()=>{
+    const label=formQuestionLabel.trim();if(!label){showToast('Enter a registration question first.');return;}
+    const choice=['dropdown','single_choice','multiple_choice'].includes(formQuestionType);const options=choice?formQuestionOptions.split(/\r?\n/).map(x=>x.trim()).filter(Boolean):undefined;
+    if(choice&&new Set((options||[]).map(x=>x.toLocaleLowerCase())).size<2){showToast('Add at least two distinct choices.');return;}
+    setFormRegistrationQuestions(current=>[...current,{id:`q_${Date.now()}_${Math.random().toString(36).slice(2,8)}`,label,type:formQuestionType,required:formQuestionRequired,...(options?{options}:{})}]);setFormQuestionLabel('');setFormQuestionOptions('');
+  };
+
+  const handleSaveDrive = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formCompany || !formRole || !formPackage) {
-      showToast('Please enter company name, designation, and package.');
+    if (!formCompany.trim() || !formRole.trim() || !formPackage.trim() || !formLocation.trim() || !formDescription.trim() || !formRegistrationStart || !formDeadline || !formDriveDate) {
+      showToast('Enter the company, job title, package, location, job description, drive date, registration opening date, and deadline.');
       return;
     }
 
@@ -202,98 +269,162 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
       .map((r) => r.trim())
       .filter((r) => r.length > 0);
 
+    if(formRegistrationQuestions.some(q=>['dropdown','single_choice','multiple_choice'].includes(q.type)&&(q.options||[]).length<2)){showToast('Each choice question needs at least two answer options.');return;}
+
     const drivePayload: Omit<PlacementDrive, 'id'> = {
       companyName: formCompany.trim(),
       logoText: formCompany.slice(0, 3).toUpperCase(),
       role: formRole.trim(),
       packageLPA: formPackage.trim(),
       jobType: formJobType,
-      location: formLocation.trim() || 'Campus / Bangalore',
+      location: formLocation.trim(),
       driveDate: formDriveDate,
       applicationDeadline: formDeadline,
+      registrationStart:formRegistrationStart,
       eligibility: {
         minCGPA: formMinCgpa,
         maxBacklogs: formMaxBacklogs,
         allowedBranches: formAllowedBranches.length > 0 ? formAllowedBranches : [...ALL_BRANCHES],
-        graduationYear: formGraduationYear
+        graduationYear: formGraduationYear,
+        minAttendance:formMinAttendance
       },
-      requiredSkills: skillsArray.length > 0 ? skillsArray : ['Computer Science Core', 'Problem Solving'],
-      selectionProcess: roundsArray.length > 0 ? roundsArray : ['Round 1: Online Assessment', 'Round 2: Technical Interview'],
-      description:
-        formDescription.trim() ||
-        `Official campus recruitment drive organized by ${formCompany} for eligible students of B.Tech ${formGraduationYear}.`,
+      requiredSkills: skillsArray,
+      registrationFormTitle:formRegistrationTitle.trim()||`${formCompany.trim()} Registration Form`,
+      registrationInstructions:formRegistrationInstructions.trim(),
+      registrationQuestions:formRegistrationQuestions,
+      requireResume:formRequireResume,
+      selectionProcess: roundsArray,
+      description: formDescription.trim(),
+      eligibilityNotes: formEligibilityNotes.trim(),
+      published: formPublish,
       totalOpenings: formOpenings,
       status: formStatus,
       bondDetails: formBond,
-      createdBy: `${currentUser.name} (${currentUser.designation || 'T&P Officer'})`,
-      isDemo: false
+      createdBy: `${currentUser.name} (${currentUser.designation || 'T&P Officer'})`
     };
 
-    if (editingDriveId) {
-      placementService.updateDrive(editingDriveId, drivePayload);
-      showToast(`Drive for "${formCompany}" updated successfully!`);
-    } else {
-      placementService.createDrive(drivePayload);
-      showToast(`Placement drive for "${formCompany}" published! Students have been notified.`);
+    try {
+      if (editingDriveId) {
+        const ok = await placementService.updateDrive(editingDriveId, drivePayload, currentUser);
+        if (!ok) { showToast('Permission denied: could not update drive.'); return; }
+        showToast(`Drive for "${formCompany}" updated successfully!`);
+      } else {
+        const created = await placementService.createDrive(drivePayload, currentUser);
+        if (!created) { showToast('Permission denied: could not create drive.'); return; }
+        showToast(formPublish
+          ? `Drive for "${formCompany}" published. Eligible students can now see it.`
+          : `Drive for "${formCompany}" saved as a draft. Students cannot see it until you publish.`);
+      }
+      refreshData();
+      setShowDriveModal(false);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not save the placement drive.');
     }
-
-    refreshData();
-    setShowDriveModal(false);
   };
 
   const handleDeleteDrive = (driveId: string, company: string) => {
-    if (window.confirm(`Are you sure you want to remove the placement drive for ${company}? This will remove it from the student workspace.`)) {
-      placementService.deleteDrive(driveId);
-      refreshData();
-      showToast(`Placement drive for ${company} deleted.`);
-    }
+    const appCount = applications.filter((a) => a.driveId === driveId).length;
+    setConfirmState({
+      title: `Delete drive for ${company}?`,
+      message: `This removes the drive from every student workspace${
+        appCount > 0 ? ` and deletes its ${appCount} submitted application(s)` : ''
+      }. This action cannot be undone.`,
+      confirmLabel: 'Delete Drive',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          const ok = await placementService.deleteDrive(driveId, currentUser);
+          refreshData();
+          showToast(ok ? `Placement drive for ${company} deleted.` : 'Permission denied.');
+        } catch (error) {
+          showToast(error instanceof Error ? error.message : 'Could not delete the placement drive.');
+        }
+      }
+    });
   };
 
-  const handleClearDefaultDrives = () => {
-    if (window.confirm('Remove demo placement drives and their applications? Your official drives, student records, and other role data will be kept.')) {
-      placementService.clearDemoData();
+  const handleTogglePublish = async (d: PlacementDrive) => {
+    const next = !d.published;
+    try {
+      const ok = await placementService.setPublished(d.id, next, currentUser);
       refreshData();
-      showToast('Demo placement data cleared.');
-    }
+      showToast(!ok ? 'Permission denied.' : next
+        ? `"${d.companyName}" published. Eligible students can now see and apply.`
+        : `"${d.companyName}" unpublished. It is hidden from students.`);
+    } catch (error) { showToast(error instanceof Error ? error.message : 'Could not update drive visibility.'); }
+  };
+
+  const handleCleanSlate = () => {
+    setConfirmState({
+      title: 'Start with a clean slate?',
+      message:
+        'Are you sure you want to start with a clean slate? This will remove student, import, placement drive, application, notification, shortlist, and coaching records for this institution. User accounts, roles, and permissions are not affected. This action cannot be undone.',
+      confirmLabel: 'Yes, Remove Data',
+      danger: true,
+      onConfirm: () => {
+        void dataService.cleanSlate(currentUser)
+          .then((res) => {
+            if (!res.success) {
+              showToast(res.message);
+              return;
+            }
+            refreshData();
+            showToast(res.message);
+          })
+          .catch((error: unknown) => {
+            showToast(error instanceof Error ? error.message : 'Could not clear institution data.');
+          });
+      }
+    });
+  };
+
+  const handleReassignMentor = async (studentId: string, facultyId: string) => {
+    try {
+      if (facultyId === '') await studentService.assignMentor(studentId, '', '');
+      else {
+        const f = facultyUsers.find((u) => u.id === facultyId);
+        if (!f) return;
+        await studentService.assignMentor(studentId, f.name, f.email);
+      }
+      refreshData();
+      showToast('Mentor assignment updated. Faculty visibility changed accordingly.');
+    } catch (error) { showToast(error instanceof Error ? error.message : 'Could not update mentor assignment.'); }
   };
 
   // ---------------- APPLICATION STAGE UPDATES ----------------
-  const handleUpdateAppStatus = (e: React.FormEvent) => {
+  const handleUpdateAppStatus = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedApp) return;
 
-    placementService.updateApplicationStatus(selectedApp.id, newAppStatus, newAppNotes);
-    refreshData();
-    showToast(`Application updated to "${newAppStatus}". Notification dispatched to student.`);
-    setSelectedApp(null);
-    setNewAppNotes('');
+    try {
+      const ok = await placementService.updateApplicationStatus(selectedApp.id, newAppStatus, newAppNotes, currentUser);
+      refreshData();
+      if (!ok) { showToast('Permission denied.'); return; }
+      showToast(`Application updated to "${newAppStatus}".`);
+      setSelectedApp(null);
+      setNewAppNotes('');
+    } catch (error) { showToast(error instanceof Error ? error.message : 'Could not update the application.'); }
   };
 
   // ---------------- BROADCAST ANNOUNCEMENTS ----------------
-  const handleSendAnnouncement = (e: React.FormEvent) => {
+  const handleSendAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!announcementTitle.trim() || !announcementMessage.trim()) return;
 
-    placementService.broadcastAnnouncement(announcementTitle.trim(), announcementMessage.trim(), announcementType);
-    setAnnouncementSuccess(true);
-    setAnnouncementTitle('');
-    setAnnouncementMessage('');
-    setTimeout(() => setAnnouncementSuccess(false), 3500);
-    showToast('Official announcement published to all student workspaces.');
+    try {
+      await placementService.broadcastAnnouncement(announcementTitle.trim(), announcementMessage.trim(), announcementType);
+      setAnnouncementSuccess(true);
+      setAnnouncementTitle('');
+      setAnnouncementMessage('');
+      setTimeout(() => setAnnouncementSuccess(false), 3500);
+      showToast('Official announcement published to all student workspaces.');
+    } catch (error) { showToast(error instanceof Error ? error.message : 'Could not publish the announcement.'); }
   };
 
   // ---------------- EXPORT ELIGIBLE STUDENTS CSV ----------------
-  const handleExportEligibleCsv = (drive: PlacementDrive) => {
-    const csvData = placementService.exportEligibleStudentsCsv(students, drive);
-    const blob = new Blob([csvData], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
-    link.setAttribute('download', `Eligible_Candidates_${drive.companyName.replace(/\s+/g, '_')}_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    showToast(`Exported candidate roster for ${drive.companyName}`);
+  const handleExportEligibleCsv = async (drive: PlacementDrive) => {
+    if(!applications.some(application=>application.driveId===drive.id)){showToast('No submitted applications are available to export for this drive.');return;}
+    try{const {blob,filename}=await apiClient.downloadDriveApplicationsCsv(drive.id);const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove();URL.revokeObjectURL(url);showToast(`Exported submitted applications for ${drive.companyName}.`);}catch(error){showToast(error instanceof Error?error.message:'Could not export submitted applications.');}
   };
 
   // Filtered drives
@@ -322,6 +453,33 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
     }
     return true;
   });
+
+  const spreadsheetDrive = drives.find(drive => drive.id === spreadsheetDriveId) || drives[0];
+  const spreadsheetColumns = spreadsheetDrive ? registrationSpreadsheetColumns({ registrationQuestions: [
+    ...(spreadsheetDrive.registrationQuestions || []),
+    ...applications.filter(application => application.driveId === spreadsheetDrive.id).flatMap(application => application.registrationQuestionsSnapshot || []),
+  ] }) : [];
+  const spreadsheetApplications = applications.filter(application => application.driveId === spreadsheetDrive?.id)
+    .filter(application => spreadsheetStatus === 'all' || application.status === spreadsheetStatus)
+    .filter(application => {
+      if (!spreadsheetSearch.trim()) return true;
+      const query = spreadsheetSearch.trim().toLocaleLowerCase();
+      const student = students.find(item => item.Student_ID.toUpperCase() === application.studentId.toUpperCase());
+      return [application.studentId, application.studentName, student?.Full_Name, student?.Email].some(value => String(value || '').toLocaleLowerCase().includes(query));
+    })
+    .sort((left, right) => {
+      const studentLeft = students.find(item => item.Student_ID.toUpperCase() === left.studentId.toUpperCase());
+      const studentRight = students.find(item => item.Student_ID.toUpperCase() === right.studentId.toUpperCase());
+      const leftValue = spreadsheetSort.key === 'studentName' ? (studentLeft?.Full_Name || left.studentName || left.studentId) : spreadsheetSort.key === 'status' ? left.status : left.appliedAt || left.appliedDate;
+      const rightValue = spreadsheetSort.key === 'studentName' ? (studentRight?.Full_Name || right.studentName || right.studentId) : spreadsheetSort.key === 'status' ? right.status : right.appliedAt || right.appliedDate;
+      const compare = String(leftValue).localeCompare(String(rightValue), undefined, {numeric:true});
+      return spreadsheetSort.direction === 'asc' ? compare : -compare;
+    });
+  const handleSpreadsheetRefresh = async () => {
+    setSpreadsheetRefreshing(true);
+    try { await placementService.load(); refreshData(); showToast('Registration spreadsheet refreshed.'); }
+    finally { setSpreadsheetRefreshing(false); }
+  };
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto px-4 py-6 transition-colors">
@@ -353,8 +511,8 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
 
         <div className="flex flex-wrap items-center gap-2.5">
           <button
-            onClick={handleClearDefaultDrives}
-            title="Remove demo drives and their applications while keeping official drives and student records"
+            onClick={handleCleanSlate}
+            title="Remove all student, drive, application and import records. Accounts and roles are kept."
             className="px-3.5 py-2 text-xs font-semibold rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950/60 transition-colors flex items-center gap-1.5 cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -371,67 +529,101 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
         </div>
       </div>
 
-      {/* Notice Banner regarding authorized data */}
-      {drives.some((drive) => drive.isDemo) && (
-        <div className="p-4 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex items-start justify-between gap-3 text-xs text-amber-900 dark:text-amber-200 transition-colors">
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-            <div className="space-y-0.5">
-              <span className="font-bold">Authorized Drive Control Active:</span>
-              <p className="text-[11px] text-amber-800 dark:text-amber-300">
-                You can authoritatively add, edit, or delete placement drives. All companies, designations, branch eligibility cutoffs, packages, and deadlines you enter are immediately synchronized live to the Student Workspace.
-              </p>
+      {/* Dynamic metrics - every number comes from stored records */}
+      {!hasAnyData ? (
+        <div className="bg-white dark:bg-[#142024] p-8 rounded-2xl border border-dashed border-[#58BDB2]/50 text-center space-y-1.5 transition-colors">
+          <Users className="w-8 h-8 text-[#58BDB2] opacity-60 mx-auto" />
+          <div className="text-sm font-bold text-[#263238] dark:text-[#F1F5F9]">
+            No student data available yet. Upload or add student records to view statistics.
+          </div>
+          <p className="text-xs text-[#687572] dark:text-[#94A3B8]">
+            Students appear here once a Faculty/Mentor uploads a CSV or students register. Create a placement drive to get started.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <div className="bg-white dark:bg-[#142024] p-5 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs space-y-1 transition-colors">
+              <div className="flex items-center justify-between text-[#687572] dark:text-[#94A3B8]">
+                <span className="text-xs font-medium">Total Registered Students</span>
+                <Users className="w-4 h-4 text-[#58BDB2]" />
+              </div>
+              <div className="text-3xl font-extrabold font-mono text-[#263238] dark:text-[#F1F5F9]">{students.length}</div>
+              <div className="text-[11px] text-[#687572] dark:text-[#94A3B8]">
+                {students.length === 0 ? 'No student records available.' : 'From uploaded CSVs and registrations'}
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-[#142024] p-5 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs space-y-1 transition-colors">
+              <div className="flex items-center justify-between text-[#687572] dark:text-[#94A3B8]">
+                <span className="text-xs font-medium">Eligible (Policy Met)</span>
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              </div>
+              <div className="text-3xl font-extrabold font-mono text-emerald-700 dark:text-emerald-400">{eligibleCohortCount}</div>
+              <div className="text-[11px] text-[#687572] dark:text-[#94A3B8]">
+                {totalCohortCount > 0
+                  ? `${Math.round((eligibleCohortCount / totalCohortCount) * 100)}% meet CGPA ≥ ${policyMinCgpa.toFixed(1)} & ≤ ${policyMaxBacklogs} backlogs (policy tab)`
+                  : 'No student records available.'}
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-[#142024] p-5 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs space-y-1 transition-colors">
+              <div className="flex items-center justify-between text-[#687572] dark:text-[#94A3B8]">
+                <span className="text-xs font-medium">Active Placement Drives</span>
+                <Briefcase className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              </div>
+              <div className="text-3xl font-extrabold font-mono text-[#263238] dark:text-[#F1F5F9]">{stats.activeDrives}</div>
+              <div className="text-[11px] text-[#687572] dark:text-[#94A3B8]">
+                {stats.totalDrives === 0
+                  ? 'No active placement drives available.'
+                  : `${stats.publishedDrives} published · ${stats.totalDrives - stats.publishedDrives} draft`}
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-[#142024] p-5 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs space-y-1 transition-colors">
+              <div className="flex items-center justify-between text-[#687572] dark:text-[#94A3B8]">
+                <span className="text-xs font-medium">Total Applications</span>
+                <Send className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+              </div>
+              <div className="text-3xl font-extrabold font-mono text-[#263238] dark:text-[#F1F5F9]">{stats.totalApplications}</div>
+              <div className="text-[11px] text-[#687572] dark:text-[#94A3B8]">
+                {stats.totalApplications === 0 ? 'No applications received yet.' : `${stats.byStatus.Applied} awaiting review`}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="bg-white dark:bg-[#142024] p-5 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs flex items-center justify-between transition-colors">
+              <div>
+                <div className="text-xs font-medium text-[#687572] dark:text-[#94A3B8]">Shortlisted (incl. Interview & Selected)</div>
+                <div className="text-2xl font-extrabold font-mono text-[#263238] dark:text-[#F1F5F9]">{stats.shortlisted}</div>
+              </div>
+              <div>
+                <div className="text-xs font-medium text-[#687572] dark:text-[#94A3B8] text-right">Selected</div>
+                <div className="text-2xl font-extrabold font-mono text-emerald-700 dark:text-emerald-400 text-right">{stats.selected}</div>
+              </div>
+            </div>
+
+            <div className="lg:col-span-2 bg-white dark:bg-[#142024] p-5 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs transition-colors">
+              <div className="text-xs font-medium text-[#687572] dark:text-[#94A3B8] mb-2">Company-wise Applications</div>
+              {stats.byCompany.length === 0 ? (
+                <div className="text-xs text-[#687572] dark:text-[#94A3B8]">No data available.</div>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {stats.byCompany.map((c) => (
+                    <span
+                      key={c.company}
+                      className="px-2.5 py-1 rounded-lg bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] text-[11px] text-[#263238] dark:text-[#F1F5F9]"
+                    >
+                      <strong>{c.company}</strong>: {c.applications} applied{c.selected > 0 ? ` · ${c.selected} selected` : ''}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>
       )}
-
-      {/* Dynamic Institutional Metrics Banner */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-[#142024] p-5 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs space-y-1 transition-colors">
-          <div className="flex items-center justify-between text-[#687572] dark:text-[#94A3B8]">
-            <span className="text-xs font-medium">Total Registered Batch</span>
-            <Users className="w-4 h-4 text-[#58BDB2]" />
-          </div>
-          <div className="text-3xl font-extrabold font-mono text-[#263238] dark:text-[#F1F5F9]">{totalCohortCount}</div>
-          <div className="text-[11px] text-[#2EA396] dark:text-[#58BDB2] font-medium">{totalCohortCount === 0 ? 'No student records available' : 'Student records in application'}</div>
-        </div>
-
-        <div className="bg-white dark:bg-[#142024] p-5 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs space-y-1 transition-colors">
-          <div className="flex items-center justify-between text-[#687572] dark:text-[#94A3B8]">
-            <span className="text-xs font-medium">Drive Eligible (Policy Met)</span>
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-          </div>
-          <div className="text-3xl font-extrabold font-mono text-emerald-700 dark:text-emerald-400">{eligibleCohortCount}</div>
-          <div className="text-[11px] text-[#687572] dark:text-[#94A3B8]">
-            {selectedMetricDrive
-              ? totalCohortCount === 0
-                ? 'No student records available'
-                : `${Math.round((eligibleCohortCount / totalCohortCount) * 100)}% eligible for ${selectedMetricDrive.companyName}`
-              : activeDrives.length === 0 ? 'No active drive' : 'No student records available'}
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-[#142024] p-5 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs space-y-1 transition-colors">
-          <div className="flex items-center justify-between text-[#687572] dark:text-[#94A3B8]">
-            <span className="text-xs font-medium">High-Tier Ready</span>
-            <Award className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-          </div>
-          <div className="text-3xl font-extrabold font-mono text-[#58BDB2]">{highTierReadyCount}</div>
-          <div className="text-[11px] text-[#687572] dark:text-[#94A3B8]">{totalCohortCount === 0 ? 'No student records available' : 'Readiness service: High Placement Readiness'}</div>
-        </div>
-
-        <div className="bg-white dark:bg-[#142024] p-5 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs space-y-1 transition-colors">
-          <div className="flex items-center justify-between text-[#687572] dark:text-[#94A3B8]">
-            <span className="text-xs font-medium">Active Campus Drives</span>
-            <Briefcase className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-          </div>
-          <div className="text-3xl font-extrabold font-mono text-[#263238] dark:text-[#F1F5F9]">{activeDrives.length}</div>
-          <div className="text-[11px] text-[#687572] dark:text-[#94A3B8]">
-            {activeDriveApplications.length === 0 ? '0 Applications' : `${activeDriveApplications.length} Applications`}
-          </div>
-        </div>
-      </div>
 
       {/* Navigation Tabs for T&P Tasks */}
       <div className="border-b border-[#E4ECEA] dark:border-[#1F333A] flex items-center gap-2 overflow-x-auto text-xs font-medium">
@@ -460,6 +652,14 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
         </button>
 
         <button
+          onClick={() => { setActiveTab('registrationSpreadsheet'); if (!spreadsheetDriveId && drives[0]) setSpreadsheetDriveId(drives[0].id); }}
+          className={`px-4 py-3 border-b-2 font-bold cursor-pointer transition-colors flex items-center gap-2 whitespace-nowrap ${activeTab === 'registrationSpreadsheet' ? 'border-[#58BDB2] text-[#2EA396] dark:text-[#58BDB2]' : 'border-transparent text-[#687572] dark:text-[#94A3B8] hover:text-[#263238] dark:hover:text-[#F1F5F9]'}`}
+        >
+          <FileSpreadsheet className="w-4 h-4" />
+          <span>Registration Spreadsheet</span>
+        </button>
+
+        <button
           onClick={() => setActiveTab('eligibility')}
           className={`px-4 py-3 border-b-2 font-bold cursor-pointer transition-colors flex items-center gap-2 whitespace-nowrap ${
             activeTab === 'eligibility'
@@ -469,6 +669,30 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
         >
           <SlidersHorizontal className="w-4 h-4" />
           <span>Batch Placement Eligibility & Policy</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('recruiters')}
+          className={`px-4 py-3 border-b-2 font-bold cursor-pointer transition-colors flex items-center gap-2 whitespace-nowrap ${
+            activeTab === 'recruiters'
+              ? 'border-[#58BDB2] text-[#2EA396] dark:text-[#58BDB2]'
+              : 'border-transparent text-[#687572] dark:text-[#94A3B8] hover:text-[#263238] dark:hover:text-[#F1F5F9]'
+          }`}
+        >
+          <Users className="w-4 h-4" />
+          <span>Recruiter Access</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('opportunities')}
+          className={`px-4 py-3 border-b-2 font-bold cursor-pointer transition-colors flex items-center gap-2 whitespace-nowrap ${
+            activeTab === 'opportunities'
+              ? 'border-[#58BDB2] text-[#2EA396] dark:text-[#58BDB2]'
+              : 'border-transparent text-[#687572] dark:text-[#94A3B8] hover:text-[#263238] dark:hover:text-[#F1F5F9]'
+          }`}
+        >
+          <ShieldCheck className="w-4 h-4" />
+          <span>Recruiter Opportunity Management</span>
         </button>
 
         <button
@@ -531,9 +755,9 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
           {displayedDrives.length === 0 ? (
             <div className="bg-white dark:bg-[#142024] p-12 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] text-center space-y-3 transition-colors">
               <Briefcase className="w-12 h-12 text-[#58BDB2] opacity-40 mx-auto" />
-              <h3 className="text-base font-bold text-[#263238] dark:text-[#F1F5F9]">No Placement Drives Scheduled</h3>
+              <h3 className="text-base font-bold text-[#263238] dark:text-[#F1F5F9]">{drives.length === 0 ? 'No Placement Drives Yet' : 'No Drives Match This Filter'}</h3>
               <p className="text-xs text-[#687572] dark:text-[#94A3B8] max-w-md mx-auto">
-                No drives match your current filter. You can schedule a new placement drive with custom company cutoffs, packages, and branch eligibility.
+                No active placement drives available. Schedule a drive with company cutoffs, packages and branch eligibility, then publish it to make it visible to eligible students.
               </p>
               <button
                 onClick={handleOpenCreateModal}
@@ -546,7 +770,7 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
             <div className="grid grid-cols-1 gap-4">
               {displayedDrives.map((d) => {
                 const driveApps = applications.filter((a) => a.driveId === d.id);
-                const eligibleCount = students.filter(
+                const eligibleCount = d.eligibilityCount ?? students.filter(
                   (s) => placementService.checkEligibility(s, d).eligible
                 ).length;
 
@@ -575,11 +799,15 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
                             >
                               {d.status || 'Active'}
                             </span>
-                            {d.isDemo && (
-                              <span className="text-[10px] bg-neutral-100 dark:bg-neutral-800 text-neutral-500 px-1.5 py-0.2 rounded">
-                                Sample Template
-                              </span>
-                            )}
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                d.published
+                                  ? 'bg-[#EAF7F8] dark:bg-[#122D29] text-[#2EA396] dark:text-[#58BDB2] border-[#58BDB2]/30'
+                                  : 'bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/60'
+                              }`}
+                            >
+                              {d.published ? 'Published' : 'Draft · hidden from students'}
+                            </span>
                           </div>
                           <p className="text-xs font-semibold text-[#58BDB2]">{d.role}</p>
                           <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#687572] dark:text-[#94A3B8] pt-0.5">
@@ -671,11 +899,11 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
 
                       <div className="flex items-center gap-2">
                         <button
-                          onClick={() => setInspectDrive(d)}
+                          onClick={() => { void handleInspectDrive(d); }}
                           className="px-3 py-1.5 bg-[#EAF7F8] dark:bg-[#142A2D] text-[#2EA396] dark:text-[#58BDB2] hover:bg-[#DDF5F0] dark:hover:bg-[#1C3B3F] rounded-lg font-semibold transition-colors flex items-center gap-1 cursor-pointer"
                         >
                           <Eye className="w-3.5 h-3.5" />
-                          <span>View Eligible Cohort ({eligibleCount})</span>
+                          <span>View Eligible Students ({eligibleCount})</span>
                         </button>
 
                         <button
@@ -684,6 +912,18 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
                         >
                           <Download className="w-3.5 h-3.5" />
                           <span>Export CSV</span>
+                        </button>
+
+                        <button
+                          onClick={() => handleTogglePublish(d)}
+                          className={`px-3 py-1.5 rounded-lg font-semibold transition-colors flex items-center gap-1 cursor-pointer ${
+                            d.published
+                              ? 'border border-amber-200 dark:border-amber-800/60 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30'
+                              : 'bg-[#58BDB2] hover:bg-[#48a99f] text-white'
+                          }`}
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>{d.published ? 'Unpublish' : 'Publish'}</span>
                         </button>
 
                         <button
@@ -755,12 +995,11 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
                 >
                   <option value="all">All Stages ({applications.length})</option>
                   <option value="Applied">Applied</option>
+                  <option value="Under Review">Under Review</option>
                   <option value="Shortlisted">Shortlisted</option>
-                  <option value="Assessment Round">Assessment Round</option>
-                  <option value="Technical Interview">Technical Interview</option>
-                  <option value="HR Round">HR Round</option>
+                  <option value="Interview">Interview</option>
                   <option value="Selected">Selected</option>
-                  <option value="Declined">Declined</option>
+                  <option value="Rejected">Rejected</option>
                 </select>
               </div>
             </div>
@@ -778,7 +1017,8 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
                   <tr>
                     <th className="py-3 px-4">Candidate Student</th>
                     <th className="py-3 px-4">Company & Target Role</th>
-                    <th className="py-3 px-4">Applied Date</th>
+                    <th className="py-3 px-4">Applied On</th>
+                    <th className="py-3 px-4">Mentor & Resume</th>
                     <th className="py-3 px-4">Academic Specs</th>
                     <th className="py-3 px-4">Current Hiring Stage</th>
                     <th className="py-3 px-4">Coordinator Remarks</th>
@@ -788,9 +1028,9 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
                 <tbody className="divide-y divide-[#E4ECEA] dark:divide-[#1F333A]">
                   {displayedApps.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-12 text-center text-[#687572] dark:text-[#94A3B8]">
+                      <td colSpan={8} className="py-12 text-center text-[#687572] dark:text-[#94A3B8]">
                         <Users className="w-8 h-8 text-[#58BDB2] opacity-40 mx-auto mb-2" />
-                        <div className="font-bold text-[#263238] dark:text-[#F1F5F9]">No student applications yet.</div>
+                        <div className="font-bold text-[#263238] dark:text-[#F1F5F9]">No Student Applications Found</div>
                         <p className="text-xs text-[#687572] dark:text-[#94A3B8] mt-1 max-w-sm mx-auto">
                           When students submit applications to scheduled campus drives from their workspace, they will appear here for review and stage advancement.
                         </p>
@@ -816,29 +1056,30 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
                             <div className="font-bold text-[#263238] dark:text-[#F1F5F9]">{app.companyName}</div>
                             <div className="text-[11px] text-[#58BDB2]">{app.role}</div>
                             <div className="font-mono text-[10px] text-[#687572] dark:text-[#94A3B8]">{app.packageLPA}</div>
+                            <button type="button" onClick={() => setDetailsApp(app)} className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-[#2EA396] hover:underline"><Eye className="w-3.5 h-3.5" />View Registration Details</button>
                           </td>
                           <td className="py-3 px-4 text-[#687572] dark:text-[#94A3B8] whitespace-nowrap">
-                            {app.appliedDate}
+                            {app.appliedAt ? new Date(app.appliedAt).toLocaleString() : app.appliedDate}
+                          </td>
+                          <td className="py-3 px-4 text-[11px]">
+                            <div className="text-[#263238] dark:text-[#F1F5F9]">{studentRecord?.Mentor || 'Unassigned'}</div>
+                            <div className="text-[#687572] dark:text-[#94A3B8]">{app.resumeLabelSnapshot || app.resumeFileNameSnapshot || app.resumeFileName || 'No submitted resume'}</div>
+                            {(app.resumeFileNameSnapshot||app.resumeFileName)&&<><div className="text-[10px] text-[#687572] dark:text-[#94A3B8]">File: {app.resumeFileNameSnapshot||app.resumeFileName}{app.resumeTargetRoleSnapshot?` · Target: ${app.resumeTargetRoleSnapshot}`:''}</div>{app.resumeId&&<a href={apiClient.applicationResumeUrl(app.id)} target="_blank" rel="noreferrer" className="text-[10px] text-[#2EA396] underline">View submitted resume</a>}</>}
                           </td>
                           <td className="py-3 px-4">
-                            <div>CGPA: <strong className="text-[#2EA396] dark:text-[#58BDB2]">{studentRecord?.CGPA.toFixed(2) || 'N/A'}</strong></div>
+                            <div>CGPA: <strong className="text-[#2EA396] dark:text-[#58BDB2]">{studentRecord ? studentRecord.CGPA.toFixed(2) : 'N/A'}</strong></div>
                             <div className="text-[11px] text-[#687572] dark:text-[#94A3B8]">
-                              Backlogs: {studentRecord?.Backlogs ?? 0} · {studentRecord?.Branch?.split('&')[0]}
+                              Backlogs: {studentRecord?.Backlogs ?? 0} · {studentRecord?.Branch || 'Branch not set'}
                             </div>
-                            {studentRecord && (
-                              <div className="text-[11px] text-[#687572] dark:text-[#94A3B8]">
-                                Readiness: {readinessService.evaluateStudentReadiness(studentRecord).tier}
-                              </div>
-                            )}
                           </td>
                           <td className="py-3 px-4">
                             <span
                               className={`inline-block px-2.5 py-0.5 rounded-full font-bold text-[10px] ${
                                 app.status === 'Selected'
                                   ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800/60'
-                                  : app.status === 'Declined'
+                                  : app.status === 'Rejected'
                                   ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/60'
-                                  : app.status === 'Technical Interview' || app.status === 'Assessment Round'
+                                  : app.status === 'Interview' || app.status === 'Under Review'
                                   ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900/60'
                                   : 'bg-[#EAF7F8] dark:bg-[#122D29] text-[#2EA396] dark:text-[#58BDB2] border border-[#58BDB2]/30 dark:border-[#27665E]'
                               }`}
@@ -870,6 +1111,50 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
             </div>
           </div>
         </div>
+      )}
+
+      {activeTab === 'registrationSpreadsheet' && (
+        <section className="space-y-4" aria-label="Registration Spreadsheet">
+          <div className="bg-white dark:bg-[#142024] p-4 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] flex flex-wrap items-center gap-3 text-xs">
+            <label className="flex items-center gap-2 text-[#687572] dark:text-[#94A3B8]">Drive
+              <select value={spreadsheetDrive?.id || ''} onChange={event => setSpreadsheetDriveId(event.target.value)} className="max-w-xs bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] text-[#263238] dark:text-[#F1F5F9] px-3 py-2 rounded-lg">
+                <option value="">Select a drive</option>{drives.map(drive => <option key={drive.id} value={drive.id}>{drive.companyName} · {drive.role} ({applications.filter(app => app.driveId === drive.id).length})</option>)}
+              </select>
+            </label>
+            <input aria-label="Search registrations" placeholder="Search student name, ID, or email" value={spreadsheetSearch} onChange={event => setSpreadsheetSearch(event.target.value)} className="min-w-56 bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] px-3 py-2 rounded-lg text-[#263238] dark:text-[#F1F5F9]" />
+            <label className="flex items-center gap-2 text-[#687572] dark:text-[#94A3B8]">Status
+              <select value={spreadsheetStatus} onChange={event => setSpreadsheetStatus(event.target.value)} className="bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] px-3 py-2 rounded-lg text-[#263238] dark:text-[#F1F5F9]">
+                <option value="all">All statuses</option>{['Applied','Under Review','Shortlisted','Interview','Selected','Waitlisted','Rejected'].map(status => <option key={status} value={status}>{status}</option>)}
+              </select>
+            </label>
+            <button type="button" disabled={spreadsheetRefreshing} onClick={() => void handleSpreadsheetRefresh()} className="inline-flex items-center gap-1.5 border border-[#E4ECEA] dark:border-[#1F333A] rounded-lg px-3 py-2 text-[#263238] dark:text-[#F1F5F9] disabled:opacity-50"><RefreshCw className={`w-3.5 h-3.5 ${spreadsheetRefreshing ? 'animate-spin' : ''}`} />Refresh</button>
+            {spreadsheetDrive && <button type="button" onClick={() => void handleExportEligibleCsv(spreadsheetDrive)} disabled={!applications.some(app => app.driveId === spreadsheetDrive.id)} className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 bg-[#58BDB2] text-white disabled:opacity-50"><Download className="w-3.5 h-3.5" />Export CSV</button>}
+            <span className="ml-auto text-[#687572] dark:text-[#94A3B8]">{spreadsheetApplications.length} submitted application(s)</span>
+          </div>
+          {!spreadsheetDrive ? <div className="bg-white dark:bg-[#142024] p-12 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] text-center text-sm text-[#687572] dark:text-[#94A3B8]">No drives are available.</div> : spreadsheetApplications.length === 0 ? <div className="bg-white dark:bg-[#142024] p-12 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] text-center text-sm text-[#687572] dark:text-[#94A3B8]">No submitted registrations for {spreadsheetDrive.companyName} match these filters.</div> : (
+            <div className="bg-white dark:bg-[#142024] rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] overflow-hidden">
+              <div className="overflow-x-auto"><table className="min-w-full text-left text-xs"><thead className="bg-[#F7FBFB] dark:bg-[#0E171A] border-b border-[#E4ECEA] dark:border-[#1F333A]"><tr>{spreadsheetColumns.map(column => {
+                const sortable = column.standard === 'studentName' || column.standard === 'applicationStatus' || column.standard === 'submittedAt';
+                const sortKey = column.standard === 'studentName' ? 'studentName' : column.standard === 'applicationStatus' ? 'status' : 'submittedAt';
+                return <th key={column.key} className="p-3 min-w-36 text-[#687572] dark:text-[#94A3B8]">{sortable ? <button type="button" onClick={() => setSpreadsheetSort(current => ({key:sortKey,direction:current.key === sortKey && current.direction === 'asc' ? 'desc' : 'asc'}))} className="font-semibold hover:text-[#2EA396]">{column.label}{spreadsheetSort.key === sortKey ? (spreadsheetSort.direction === 'asc' ? ' ↑' : ' ↓') : ''}</button> : column.label}</th>;
+              })}</tr></thead><tbody className="divide-y divide-[#E4ECEA] dark:divide-[#1F333A]">{spreadsheetApplications.map(application => {
+                const student = students.find(item => item.Student_ID.toUpperCase() === application.studentId.toUpperCase());
+                return <tr key={application.id} className="align-top hover:bg-[#F7FBFB] dark:hover:bg-[#18262B]">{spreadsheetColumns.map(column => {
+                  let value: unknown = column.questionId ? application.registrationAnswers?.[column.questionId] : '';
+                  if (!column.questionId) switch (column.standard) {
+                    case 'studentId': value = application.studentId; break; case 'studentName': value = student?.Full_Name || application.studentName || application.studentId; break;
+                    case 'email': value = student?.Email; break; case 'phone': value = student?.Phone; break; case 'department': value = student?.Department || student?.Branch; break;
+                    case 'graduationYear': value = student?.Graduation_Year; break; case 'cgpa': value = student?.CGPA; break; case 'backlogs': value = student?.Backlogs; break; case 'attendance': value = student?.Attendance_Percentage; break;
+                    case 'company': value = spreadsheetDrive.companyName; break; case 'role': value = spreadsheetDrive.role; break; case 'registrationStatus': value = 'Registered'; break; case 'applicationStatus': value = application.status; break;
+                    case 'submittedAt': value = application.appliedAt || application.appliedDate; break; case 'resume': value = application.resumeFileNameSnapshot || application.resumeFileName; break;
+                  }
+                  const display = formatRegistrationAnswer(value);
+                  return <td key={column.key} className="p-3 min-w-36 max-w-sm whitespace-pre-wrap break-words text-[#263238] dark:text-[#F1F5F9]">{display || '—'}</td>;
+                })}</tr>;
+              })}</tbody></table></div>
+            </div>
+          )}
+        </section>
       )}
 
       {/* ========================================================================= */}
@@ -986,6 +1271,7 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
                       <th className="py-2.5 px-4">CGPA</th>
                       <th className="py-2.5 px-4">Backlogs</th>
                       <th className="py-2.5 px-4">Skills Verified</th>
+                      <th className="py-2.5 px-4">Mentor</th>
                       <th className="py-2.5 px-4 text-right">Policy Status</th>
                     </tr>
                   </thead>
@@ -1009,7 +1295,7 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
                               <div className="font-mono text-[10px] text-[#687572] dark:text-[#94A3B8]">{stu.Student_ID}</div>
                             </td>
                             <td className="py-2.5 px-4 text-[11px] text-[#687572] dark:text-[#94A3B8]">
-                              {stu.Branch.split('&')[0]}
+                              {stu.Branch || 'Not set'}
                             </td>
                             <td className="py-2.5 px-4 font-mono font-bold text-[#263238] dark:text-[#F1F5F9]">
                               {stu.CGPA.toFixed(2)}
@@ -1026,6 +1312,19 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
                             <td className="py-2.5 px-4 text-[11px] text-[#687572] dark:text-[#94A3B8]">
                               {stu.Technical_Skills.slice(0, 3).join(', ')}
                               {stu.Technical_Skills.length > 3 ? ` +${stu.Technical_Skills.length - 3}` : ''}
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <select
+                                value={facultyUsers.find((f) => studentService.isAssignedTo(stu, f))?.id || ''}
+                                onChange={(e) => handleReassignMentor(stu.Student_ID, e.target.value)}
+                                className="max-w-[9rem] px-2 py-1 text-[11px] bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] text-[#263238] dark:text-[#F1F5F9] rounded-lg focus:outline-none"
+                                title="Reassign mentor - changes which faculty sees this student's applications"
+                              >
+                                <option value="">{stu.Mentor ? `${stu.Mentor} (not a registered faculty)` : 'Unassigned'}</option>
+                                {facultyUsers.map((f) => (
+                                  <option key={f.id} value={f.id}>{f.name}</option>
+                                ))}
+                              </select>
                             </td>
                             <td className="py-2.5 px-4 text-right">
                               {qualifies ? (
@@ -1054,6 +1353,14 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
       {/* ========================================================================= */}
       {/* TAB 4: BROADCAST PLACEMENT NOTICES & ALERTS */}
       {/* ========================================================================= */}
+      {activeTab === 'recruiters' && (
+        <RecruiterAccessPanel drives={drives} students={students} showToast={showToast} confirm={setConfirmState} />
+      )}
+
+      {activeTab === 'opportunities' && (
+        <OpportunityManagement drives={drives} students={students} showToast={showToast} confirm={setConfirmState} />
+      )}
+
       {activeTab === 'announcements' && (
         <div className="space-y-4">
           <div className="bg-white dark:bg-[#142024] p-6 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs space-y-4 transition-colors">
@@ -1237,7 +1544,7 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
                 <span className="font-bold text-[#263238] dark:text-[#F1F5F9] block">
                   Candidate Eligibility Cutoffs
                 </span>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-[#687572] dark:text-[#94A3B8] font-semibold mb-1">
                       Min CGPA Cutoff
@@ -1282,6 +1589,10 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
                       className="w-full px-3 py-2 bg-white dark:bg-[#142024] border border-[#E4ECEA] dark:border-[#1F333A] text-[#263238] dark:text-[#F1F5F9] rounded-xl font-mono focus:outline-none focus:border-[#58BDB2]"
                     />
                   </div>
+                  <div>
+                    <label className="block text-[#687572] dark:text-[#94A3B8] font-semibold mb-1">Minimum Attendance % (optional)</label>
+                    <input type="number" min="0" max="100" value={formMinAttendance??''} onChange={e=>setFormMinAttendance(e.target.value===''?null:Number(e.target.value))} className="w-full px-3 py-2 bg-white dark:bg-[#142024] border border-[#E4ECEA] dark:border-[#1F333A] text-[#263238] dark:text-[#F1F5F9] rounded-xl font-mono focus:outline-none focus:border-[#58BDB2]"/>
+                  </div>
                 </div>
 
                 {/* Branch Multi-select */}
@@ -1318,18 +1629,24 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
               </div>
 
               {/* Row 4: Location, Dates & Openings */}
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
                 <div className="sm:col-span-1">
                   <label className="block text-[#687572] dark:text-[#94A3B8] font-semibold mb-1">
                     Job Location
                   </label>
                   <input
                     type="text"
+                    required
                     value={formLocation}
                     onChange={(e) => setFormLocation(e.target.value)}
                     placeholder="Bangalore / Hybrid"
                     className="w-full px-3 py-2 bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] text-[#263238] dark:text-[#F1F5F9] rounded-xl focus:outline-none focus:border-[#58BDB2]"
                   />
+                </div>
+
+                <div>
+                  <label className="block text-[#687572] dark:text-[#94A3B8] font-semibold mb-1">Registration Opens</label>
+                  <input type="date" required value={formRegistrationStart} onChange={e=>setFormRegistrationStart(e.target.value)} className="w-full px-3 py-2 bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] text-[#263238] dark:text-[#F1F5F9] rounded-xl focus:outline-none focus:border-[#58BDB2]"/>
                 </div>
 
                 <div>
@@ -1400,6 +1717,51 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
                 />
               </div>
 
+              {/* Eligibility notes */}
+              <div>
+                <label className="block text-[#687572] dark:text-[#94A3B8] font-semibold mb-1">
+                  Additional Eligibility Criteria (shown to students)
+                </label>
+                <textarea
+                  rows={2}
+                  value={formEligibilityNotes}
+                  onChange={(e) => setFormEligibilityNotes(e.target.value)}
+                  placeholder="e.g. No gap years, 10th/12th above 70%..."
+                  className="w-full px-3 py-2 bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] text-[#263238] dark:text-[#F1F5F9] rounded-xl focus:outline-none focus:border-[#58BDB2]"
+                />
+              </div>
+
+              <section className="rounded-xl border border-[#E4ECEA] dark:border-[#1F333A] bg-[#F7FBFB] dark:bg-[#0E171A] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2"><h4 className="font-bold text-sm">ARYA Registration Form</h4><button type="button" onClick={()=>setShowRegistrationPreview(x=>!x)} className="px-3 py-1.5 border rounded-lg text-xs">{showRegistrationPreview?'Hide Preview':'Preview Form'}</button></div>
+                <label className="block">Form title<input value={formRegistrationTitle} onChange={e=>setFormRegistrationTitle(e.target.value)} maxLength={160} className="mt-1 w-full rounded-lg border p-2 dark:bg-[#142024]"/></label>
+                <label className="block">Instructions<textarea value={formRegistrationInstructions} onChange={e=>setFormRegistrationInstructions(e.target.value)} maxLength={2000} rows={2} className="mt-1 w-full rounded-lg border p-2 dark:bg-[#142024]"/></label>
+                <label className="flex items-center gap-2"><input type="checkbox" checked={formRequireResume} onChange={e=>setFormRequireResume(e.target.checked)}/>Require a resume from the student’s ARYA resume library</label>
+                <div className="space-y-2">{formRegistrationQuestions.map((question,index)=><div key={question.id} className="rounded-lg border bg-white dark:bg-[#142024] p-3 grid sm:grid-cols-2 gap-2">
+                  <input aria-label="Question label" value={question.label} maxLength={240} onChange={e=>setFormRegistrationQuestions(current=>current.map((q,i)=>i===index?{...q,label:e.target.value}:q))} className="rounded border p-2 dark:bg-[#0E171A]"/>
+                  <select aria-label="Question type" value={question.type} onChange={e=>setFormRegistrationQuestions(current=>current.map((q,i)=>i===index?{...q,type:e.target.value as RegistrationQuestionType,options:['dropdown','single_choice','multiple_choice'].includes(e.target.value)?q.options||[]:undefined}:q))} className="rounded border p-2 dark:bg-[#0E171A]">{[['short_answer','Short answer'],['long_answer','Long answer'],['email','Email'],['phone','Phone number'],['number','Number'],['dropdown','Dropdown'],['single_choice','Single choice'],['multiple_choice','Multiple choice'],['checkbox','Checkbox'],['date','Date']].map(([value,label])=><option key={value} value={value}>{label}</option>)}</select>
+                  {['dropdown','single_choice','multiple_choice'].includes(question.type)&&<textarea aria-label="Question choices, one per line" placeholder="One option per line" value={(question.options||[]).join('\n')} onChange={e=>setFormRegistrationQuestions(current=>current.map((q,i)=>i===index?{...q,options:e.target.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)}:q))} rows={2} className="rounded border p-2 dark:bg-[#0E171A]"/>}
+                  <div className="flex items-center justify-between"><label className="flex items-center gap-2"><input type="checkbox" checked={question.required} onChange={e=>setFormRegistrationQuestions(current=>current.map((q,i)=>i===index?{...q,required:e.target.checked}:q))}/>Required</label><button type="button" onClick={()=>setFormRegistrationQuestions(current=>current.filter((_,i)=>i!==index))} className="text-red-600">Remove</button></div>
+                </div>)}</div>
+                <div className="grid sm:grid-cols-2 gap-2"><input value={formQuestionLabel} onChange={e=>setFormQuestionLabel(e.target.value)} maxLength={240} placeholder="Add a question" className="rounded-lg border p-2 dark:bg-[#142024]"/><select value={formQuestionType} onChange={e=>setFormQuestionType(e.target.value as RegistrationQuestionType)} className="rounded-lg border p-2 dark:bg-[#142024]">{[['short_answer','Short answer'],['long_answer','Long answer'],['email','Email'],['phone','Phone number'],['number','Number'],['dropdown','Dropdown'],['single_choice','Single choice'],['multiple_choice','Multiple choice'],['checkbox','Checkbox'],['date','Date']].map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></div>
+                {['dropdown','single_choice','multiple_choice'].includes(formQuestionType)&&<textarea value={formQuestionOptions} onChange={e=>setFormQuestionOptions(e.target.value)} placeholder="Question choices, one per line (at least two)" rows={2} className="w-full rounded-lg border p-2 dark:bg-[#142024]"/>}
+                <div className="flex items-center justify-between"><label className="flex items-center gap-2"><input type="checkbox" checked={formQuestionRequired} onChange={e=>setFormQuestionRequired(e.target.checked)}/>New question required</label><button type="button" onClick={addRegistrationQuestion} disabled={formRegistrationQuestions.length>=30} className="px-3 py-2 rounded-lg bg-[#2EA396] text-white disabled:opacity-50">Add question</button></div>
+                <p className="text-[11px] text-[#687572]">File-upload questions are not available. Students may attach a resume from their secured ARYA resume library.</p>
+                {showRegistrationPreview&&<div className="rounded-lg border bg-white dark:bg-[#142024] p-4 space-y-2"><h5 className="font-bold">{formRegistrationTitle||`${formCompany||'Company'} Registration Form`}</h5><p>{formRegistrationInstructions}</p>{formRegistrationQuestions.length?formRegistrationQuestions.map(q=><div key={q.id} className="rounded border p-2"><b>{q.label}</b>{q.required?' *':''}<span className="block text-[#687572]">{q.type.replaceAll('_',' ')}{q.options?.length?` · ${q.options.join(', ')}`:''}</span></div>):<p>No custom questions added.</p>}</div>}
+              </section>
+
+              {/* Publish toggle */}
+              <label className="flex items-center gap-2 p-3 rounded-xl bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={formPublish}
+                  onChange={(e) => setFormPublish(e.target.checked)}
+                  className="accent-[#58BDB2]"
+                />
+                <span className="text-[#263238] dark:text-[#F1F5F9]">
+                  <strong>Publish to students</strong> - eligible students see this drive immediately. Untick to keep it as a hidden draft.
+                </span>
+              </label>
+
               {/* Row 7: Description & Special Instructions */}
               <div>
                 <label className="block text-[#687572] dark:text-[#94A3B8] font-semibold mb-1">
@@ -1431,7 +1793,7 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
                     type="submit"
                     className="px-5 py-2 bg-[#58BDB2] hover:bg-[#48a99f] text-white rounded-xl font-semibold shadow-xs transition-colors cursor-pointer"
                   >
-                    {editingDriveId ? 'Save Changes' : 'Publish Drive Live'}
+                    {editingDriveId ? 'Save Changes' : formPublish ? 'Create & Publish' : 'Save as Draft'}
                   </button>
                 </div>
               </div>
@@ -1443,104 +1805,165 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
       {/* ========================================================================= */}
       {/* MODAL: INSPECT ELIGIBLE COHORT FOR SPECIFIC DRIVE */}
       {/* ========================================================================= */}
-      {inspectDrive && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white dark:bg-[#142024] rounded-2xl max-w-3xl w-full shadow-2xl border border-[#E4ECEA] dark:border-[#1F333A] overflow-hidden my-8 transition-colors">
-            <div className="p-5 border-b border-[#E4ECEA] dark:border-[#1F333A] flex items-center justify-between bg-[#F7FBFB] dark:bg-[#0E171A]">
-              <div>
-                <h3 className="text-base font-bold text-[#263238] dark:text-[#F1F5F9] flex items-center gap-2">
-                  <span>Eligible Candidates Roster · {inspectDrive.companyName}</span>
-                  <span className="text-xs font-mono font-bold text-[#58BDB2] bg-[#EAF7F8] dark:bg-[#122D29] px-2 py-0.5 rounded">
-                    {inspectDrive.packageLPA}
-                  </span>
-                </h3>
-                <p className="text-xs text-[#687572] dark:text-[#94A3B8]">
-                  Cutoffs: Min CGPA {inspectDrive.eligibility.minCGPA} · Max Backlogs {inspectDrive.eligibility.maxBacklogs} · Allowed Branches: {inspectDrive.eligibility.allowedBranches?.length || ALL_BRANCHES.length}
-                </p>
+      {inspectDrive && (() => {
+        const eligibilityResults = inspectEligibility;
+        const rows = (eligibilityResults ? students : []).map((stu) => {
+          const result = eligibilityResults?.[stu.Student_ID.toUpperCase()];
+          const eligible = result?.eligible === true;
+          const reasons = result?.reasons || ['Eligibility result is unavailable. Refresh and try again.'];
+          const app = applications.find(
+            (a) => a.driveId === inspectDrive.id && a.studentId.toUpperCase() === stu.Student_ID.toUpperCase()
+          );
+          return { stu, eligible, reasons, app };
+        });
+        const eligibleRows = rows.filter((r) => r.eligible);
+        const ineligibleRows = rows.filter((r) => !r.eligible);
+        const appliedCount = eligibleRows.filter((r) => r.app).length;
+        const shown = showIneligible ? [...eligibleRows, ...ineligibleRows] : eligibleRows;
+        const chip = 'px-2.5 py-1 rounded-lg border text-[11px] font-semibold';
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+            <div className="bg-white dark:bg-[#142024] rounded-2xl max-w-4xl w-full shadow-2xl border border-[#E4ECEA] dark:border-[#1F333A] overflow-hidden my-8 transition-colors">
+              <div className="p-5 border-b border-[#E4ECEA] dark:border-[#1F333A] flex items-start justify-between gap-3 bg-[#F7FBFB] dark:bg-[#0E171A]">
+                <div className="space-y-1">
+                  <h3 className="text-base font-bold text-[#263238] dark:text-[#F1F5F9] flex items-center gap-2">
+                    <span>Students Eligible to Apply · {inspectDrive.companyName}</span>
+                    <span className="text-xs font-mono font-bold text-[#58BDB2] bg-[#EAF7F8] dark:bg-[#122D29] px-2 py-0.5 rounded">{inspectDrive.packageLPA}</span>
+                    {!inspectDrive.published && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full border bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/60">Draft · students cannot see this drive yet</span>
+                    )}
+                  </h3>
+                  <p className="text-xs text-[#687572] dark:text-[#94A3B8]">
+                    {inspectDrive.role} · Min CGPA {inspectDrive.eligibility.minCGPA} · Max backlogs {inspectDrive.eligibility.maxBacklogs}
+                    {inspectDrive.eligibility.graduationYear ? ` · Batch ${inspectDrive.eligibility.graduationYear}` : ''}
+                    {' · '}Branches: {inspectDrive.eligibility.allowedBranches?.length ? inspectDrive.eligibility.allowedBranches.join(', ') : 'All'}
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <span className={`${chip} bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60`}>Eligible: {eligibleRows.length}</span>
+                    <span className={`${chip} bg-[#EAF7F8] dark:bg-[#122D29] text-[#2EA396] dark:text-[#58BDB2] border-[#58BDB2]/30`}>Applied: {appliedCount}</span>
+                    <span className={`${chip} bg-neutral-50 dark:bg-[#12191C] text-[#687572] dark:text-[#94A3B8] border-neutral-200 dark:border-neutral-800`}>Not yet applied: {eligibleRows.length - appliedCount}</span>
+                    <span className={`${chip} bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800/60`}>Not eligible: {ineligibleRows.length}</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() => {
+                      void handleExportEligibleCsv(inspectDrive);
+                    }}
+                    disabled={rows.filter(row=>!!row.app).length===0}
+                    className="px-3 py-1.5 bg-[#58BDB2] hover:bg-[#48a99f] disabled:opacity-50 text-white rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export CSV</span>
+                  </button>
+                  <button
+                    onClick={() => { setInspectDrive(null); setShowIneligible(false); }}
+                    className="p-1.5 text-[#687572] dark:text-[#94A3B8] hover:text-[#263238] dark:hover:text-[#F1F5F9] rounded-lg hover:bg-neutral-100 dark:hover:bg-[#1E2E33] cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => handleExportEligibleCsv(inspectDrive)}
-                  className="px-3 py-1.5 bg-[#58BDB2] hover:bg-[#48a99f] text-white rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Export CSV</span>
-                </button>
+              <div className="p-6 max-h-[65vh] overflow-y-auto space-y-3 text-xs">
+                {ineligibleRows.length > 0 && (
+                  <label className="flex items-center gap-2 text-[#687572] dark:text-[#94A3B8] cursor-pointer w-fit">
+                    <input type="checkbox" className="accent-[#58BDB2]" checked={showIneligible} onChange={(e) => setShowIneligible(e.target.checked)} />
+                    <span>Also show the {ineligibleRows.length} student(s) who are not eligible, with the reason</span>
+                  </label>
+                )}
 
-                <button
-                  onClick={() => setInspectDrive(null)}
-                  className="p-1.5 text-[#687572] dark:text-[#94A3B8] hover:text-[#263238] dark:hover:text-[#F1F5F9] rounded-lg hover:bg-neutral-100 dark:hover:bg-[#1E2E33] cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+                {inspectEligibilityLoading ? (
+                  <div className="py-10 text-center text-[#687572] dark:text-[#94A3B8]">Calculating eligibility from persisted student records…</div>
+                ) : inspectEligibility === null ? (
+                  <div className="py-10 text-center text-red-600">Eligibility results could not be loaded. Close and reopen this drive to retry.</div>
+                ) : students.length === 0 ? (
+                  <div className="py-10 text-center text-[#687572] dark:text-[#94A3B8]">No student records available yet. Students appear here once they register or a mentor uploads a CSV.</div>
+                ) : shown.length === 0 ? (
+                  <div className="py-10 text-center text-[#687572] dark:text-[#94A3B8]">No student currently meets this drive's criteria.</div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-[#F7FBFB] dark:bg-[#0E171A] border-b border-[#E4ECEA] dark:border-[#1F333A] text-[#687572] dark:text-[#94A3B8] font-semibold">
+                        <tr>
+                          <th className="py-2.5 px-3">Student</th>
+                          <th className="py-2.5 px-3">Email / Batch</th>
+                          <th className="py-2.5 px-3">Branch</th>
+                          <th className="py-2.5 px-3">CGPA</th>
+                          <th className="py-2.5 px-3">Backlogs</th>
+                          <th className="py-2.5 px-3">Mentor</th>
+                          <th className="py-2.5 px-3 text-right">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E4ECEA] dark:divide-[#1F333A]">
+                        {shown.map(({ stu, eligible, reasons, app }) => (
+                          <tr key={stu.Student_ID} className={eligible ? 'hover:bg-[#F7FBFB] dark:hover:bg-[#18262B]' : 'opacity-60'}>
+                            <td className="py-2.5 px-3">
+                              <div className="font-bold text-[#263238] dark:text-[#F1F5F9]">{stu.Full_Name}</div>
+                              <div className="font-mono text-[10px] text-[#687572] dark:text-[#94A3B8]">{stu.Student_ID}</div>
+                            </td>
+                            <td className="py-2.5 px-3 text-[#687572] dark:text-[#94A3B8]">{stu.Email||'Email not recorded'}<div>Batch {stu.Graduation_Year||'not recorded'}</div><div>Attendance {stu.Attendance_Percentage??'not recorded'}{stu.Attendance_Percentage!==null&&stu.Attendance_Percentage!==undefined?'%':''}</div></td>
+                            <td className="py-2.5 px-3 text-[#687572] dark:text-[#94A3B8]">{stu.Branch || 'Not set'}</td>
+                            <td className="py-2.5 px-3 font-mono font-bold text-[#263238] dark:text-[#F1F5F9]">{stu.CGPA.toFixed(2)}</td>
+                            <td className="py-2.5 px-3 font-mono">{stu.Backlogs}</td>
+                            <td className="py-2.5 px-3 text-[#687572] dark:text-[#94A3B8]">{stu.Mentor || 'Unassigned'}</td>
+                            <td className="py-2.5 px-3 text-right">
+                              {!eligible ? (
+                                <span className="text-red-600 dark:text-red-400 text-[10px]">{reasons.join('; ')}</span>
+                              ) : app ? (
+                                <span className="font-bold text-[#58BDB2] text-[10px] bg-[#EAF7F8] dark:bg-[#122D29] px-2 py-0.5 rounded-full">Applied · {app.status}</span>
+                              ) : (
+                                <span className="text-emerald-700 dark:text-emerald-400 font-semibold text-[10px]">Eligible · not applied yet</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
-            </div>
-
-            <div className="p-6 max-h-[70vh] overflow-y-auto space-y-4 text-xs">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-[#F7FBFB] dark:bg-[#0E171A] sticky top-0 border-b border-[#E4ECEA] dark:border-[#1F333A] text-[#687572] dark:text-[#94A3B8] font-semibold">
-                  <tr>
-                    <th className="py-2.5 px-3">Student Name & ID</th>
-                    <th className="py-2.5 px-3">Branch</th>
-                    <th className="py-2.5 px-3">CGPA</th>
-                    <th className="py-2.5 px-3">Backlogs</th>
-                    <th className="py-2.5 px-3">Skills Match</th>
-                    <th className="py-2.5 px-3 text-right">Application Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E4ECEA] dark:divide-[#1F333A]">
-                  {students.map((stu) => {
-                    const { eligible, reasons } = placementService.checkEligibility(stu, inspectDrive);
-                    const app = applications.find(
-                      (a) => a.driveId === inspectDrive.id && a.studentId.toUpperCase() === stu.Student_ID.toUpperCase()
-                    );
-
-                    return (
-                      <tr
-                        key={stu.Student_ID}
-                        className={eligible ? 'hover:bg-[#F7FBFB] dark:hover:bg-[#18262B]' : 'opacity-50 hover:bg-neutral-50 dark:hover:bg-[#10181A]'}
-                      >
-                        <td className="py-2.5 px-3">
-                          <div className="font-bold text-[#263238] dark:text-[#F1F5F9]">{stu.Full_Name}</div>
-                          <div className="font-mono text-[10px] text-[#687572] dark:text-[#94A3B8]">{stu.Student_ID}</div>
-                        </td>
-                        <td className="py-2.5 px-3 text-[#687572] dark:text-[#94A3B8]">
-                          {stu.Branch.split('&')[0]}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono font-bold text-[#263238] dark:text-[#F1F5F9]">
-                          {stu.CGPA.toFixed(2)}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono">
-                          {stu.Backlogs}
-                        </td>
-                        <td className="py-2.5 px-3 text-[11px] text-[#687572] dark:text-[#94A3B8]">
-                          {stu.Technical_Skills.slice(0, 2).join(', ')}
-                        </td>
-                        <td className="py-2.5 px-3 text-right">
-                          {app ? (
-                            <span className="font-bold text-[#58BDB2] text-[10px] bg-[#EAF7F8] dark:bg-[#122D29] px-2 py-0.5 rounded-full">
-                              Applied ({app.status})
-                            </span>
-                          ) : eligible ? (
-                            <span className="text-emerald-700 dark:text-emerald-400 font-semibold text-[10px]">
-                              Eligible (Not Applied)
-                            </span>
-                          ) : (
-                            <span className="text-red-600 dark:text-red-400 text-[10px]" title={reasons.join(', ')}>
-                              Ineligible
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
+
+      {detailsApp && (() => {
+        const student = students.find(item => item.Student_ID.toUpperCase() === detailsApp.studentId.toUpperCase());
+        const questions = detailsApp.registrationQuestionsSnapshot || drives.find(drive => drive.id === detailsApp.driveId)?.registrationQuestions || [];
+        return <div className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-xs" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setDetailsApp(null); }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="registration-details-title" className="bg-white dark:bg-[#142024] rounded-2xl max-w-3xl w-full max-h-[92vh] shadow-2xl border border-[#E4ECEA] dark:border-[#1F333A] flex flex-col">
+            <header className="p-5 border-b border-[#E4ECEA] dark:border-[#1F333A] flex items-start justify-between gap-3 bg-[#F7FBFB] dark:bg-[#0E171A]">
+              <div><h2 id="registration-details-title" className="text-base font-bold text-[#263238] dark:text-[#F1F5F9]">Registration Details</h2><p className="text-xs text-[#687572] dark:text-[#94A3B8] mt-1">{detailsApp.studentId} · {detailsApp.companyName} — {detailsApp.role}</p></div>
+              <button type="button" aria-label="Close registration details" onClick={() => setDetailsApp(null)} className="p-1 text-[#687572] hover:text-[#263238] dark:hover:text-[#F1F5F9]"><X className="w-5 h-5" /></button>
+            </header>
+            <div className="p-5 overflow-y-auto space-y-5 text-sm">
+              <div><h3 className="font-bold text-[#263238] dark:text-[#F1F5F9] mb-2">Student and application</h3><dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-2 text-xs">
+                {[
+                  ['Student name', student?.Full_Name || detailsApp.studentName || 'Not available'], ['Student ID', detailsApp.studentId], ['Email', student?.Email || 'Not available'], ['Phone', student?.Phone || 'Not available'],
+                  ['Department', student?.Department || 'Not available'], ['Branch', student?.Branch || 'Not available'], ['Degree', student?.Degree || 'Not available'], ['Graduation year', student?.Graduation_Year ?? 'Not available'],
+                  ['CGPA', student?.CGPA ?? 'Not available'], ['Backlogs', student?.Backlogs ?? 'Not available'], ['Attendance', student?.Attendance_Percentage == null ? 'Not available' : `${student.Attendance_Percentage}%`],
+                  ['Application ID', detailsApp.id], ['Submitted', detailsApp.appliedAt ? new Date(detailsApp.appliedAt).toLocaleString() : detailsApp.appliedDate], ['Application status', detailsApp.status],
+                ].map(([label,value]) => <div key={label}><dt className="text-[#687572] dark:text-[#94A3B8]">{label}</dt><dd className="font-medium text-[#263238] dark:text-[#F1F5F9] break-words">{value}</dd></div>)}
+              </dl></div>
+              <div><h3 className="font-bold text-[#263238] dark:text-[#F1F5F9] mb-2">Selected resume</h3>
+                <p className="text-xs text-[#263238] dark:text-[#F1F5F9]">{detailsApp.resumeLabelSnapshot || detailsApp.resumeFileNameSnapshot || detailsApp.resumeFileName || 'No resume attached to this application'}{detailsApp.resumeTargetRoleSnapshot ? ` · Target: ${detailsApp.resumeTargetRoleSnapshot}` : ''}</p>
+                {(detailsApp.resumeFileNameSnapshot || detailsApp.resumeFileName) && <p className="text-xs text-[#687572] dark:text-[#94A3B8] mt-1">File: {detailsApp.resumeFileNameSnapshot || detailsApp.resumeFileName}</p>}
+                {detailsApp.resumeId && <a href={apiClient.applicationResumeUrl(detailsApp.id)} target="_blank" rel="noreferrer" className="inline-block mt-2 text-xs font-semibold text-[#2EA396] underline">Open submitted resume</a>}
+              </div>
+              <div><h3 className="font-bold text-[#263238] dark:text-[#F1F5F9] mb-2">Registration responses</h3>
+                {questions.length === 0 ? <p className="text-xs text-[#687572] dark:text-[#94A3B8]">This drive has no saved registration questions.</p> : <dl className="space-y-3">{questions.map(question => {
+                  const value = detailsApp.registrationAnswers?.[question.id];
+                  return <div key={question.id} className="rounded-xl border border-[#E4ECEA] dark:border-[#1F333A] p-3"><dt className="text-xs font-semibold text-[#687572] dark:text-[#94A3B8]">{question.label}{question.required ? ' · Required' : ''}</dt><dd className="mt-1 text-sm text-[#263238] dark:text-[#F1F5F9] whitespace-pre-wrap break-words">{formatRegistrationAnswer(value) || 'Not answered'}</dd></div>;
+                })}</dl>}
+              </div>
+            </div>
+            <footer className="p-4 border-t border-[#E4ECEA] dark:border-[#1F333A] flex justify-end"><button type="button" onClick={() => setDetailsApp(null)} className="px-4 py-2 rounded-lg bg-[#58BDB2] text-white text-xs font-semibold">Close</button></footer>
+          </section>
+        </div>;
+      })()}
 
       {/* ========================================================================= */}
       {/* MODAL: UPDATE APPLICANT STAGE */}
@@ -1575,13 +1998,13 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
                   onChange={(e) => setNewAppStatus(e.target.value as any)}
                   className="w-full px-3 py-2 bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] text-[#263238] dark:text-[#F1F5F9] rounded-xl focus:outline-none focus:border-[#58BDB2]"
                 >
-                  <option value="Applied">Applied (Initial Intake)</option>
-                  <option value="Shortlisted">Shortlisted for OA</option>
-                  <option value="Assessment Round">Assessment Round</option>
-                  <option value="Technical Interview">Technical Interview</option>
-                  <option value="HR Round">HR Round</option>
-                  <option value="Selected">Selected / Offer Extended</option>
-                  <option value="Declined">Declined / Disqualified</option>
+                  <option value="Applied">Applied</option>
+                  <option value="Under Review">Under Review</option>
+                  <option value="Shortlisted">Shortlisted</option>
+                  <option value="Interview">Interview</option>
+                  <option value="Selected">Selected</option>
+                  <option value="Waitlisted">Waitlisted</option>
+                  <option value="Rejected">Rejected</option>
                 </select>
               </div>
 
@@ -1617,6 +2040,7 @@ export const TnpPortal: React.FC<Props> = ({ currentUser }) => {
           </div>
         </div>
       )}
+      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </div>
   );
 };

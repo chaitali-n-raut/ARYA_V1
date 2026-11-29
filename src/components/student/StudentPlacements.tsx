@@ -1,6 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { StudentRecord, PlacementDrive } from '../../types';
 import { placementService } from '../../services/placementService';
+import { useDataVersion } from '../../services/dataEvents';
+import { StudentApplyModal } from './StudentApplyModal';
+import { StudentResumeUploadModal } from './StudentResumeUploadModal';
+import { StudentPublishedOpportunities } from '../common/PublishedOpportunities';
+import { getStudentResumes } from '../../services/resumeLibrary';
 import {
   Briefcase,
   MapPin,
@@ -20,35 +25,56 @@ import {
 interface Props {
   student: StudentRecord;
   onNavigateTab: (tab: string) => void;
+  onStudentUpdated?: (student:StudentRecord) => void;
 }
 
-export const StudentPlacements: React.FC<Props> = ({ student, onNavigateTab }) => {
-  const [drives] = useState<PlacementDrive[]>(placementService.getPublishedDrives());
+export const StudentPlacements: React.FC<Props> = ({ student, onNavigateTab, onStudentUpdated }) => {
+  const dataVersion = useDataVersion();
+  const [driveView,setDriveView]=useState<'eligible'|'applied'|'ineligible'|'closed'>('eligible');
+  // Live from the shared database: published drives only, eligibility from the student's real profile
+  const [driveRows, setDriveRows] = useState(() => placementService.getDrivesForStudent(student));
   const [existingApplications, setExistingApplications] = useState(
     placementService.getApplicationsByStudent(student.Student_ID)
   );
   const [statusMessage, setStatusMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const [applyDrive,setApplyDrive]=useState<PlacementDrive|null>(null);
+  const [resumeUploadOpen,setResumeUploadOpen]=useState(false);
+  const [submitting,setSubmitting]=useState(false);
+  const [profile,setProfile]=useState(student);
 
-  const handleApply = (drive: PlacementDrive) => {
-    const res = placementService.applyToDrive(student, drive);
-    if (res.success) {
-      setStatusMessage({ text: res.message, type: 'success' });
-      setExistingApplications(placementService.getApplicationsByStudent(student.Student_ID));
-    } else {
-      setStatusMessage({ text: res.message, type: 'error' });
-    }
+  useEffect(()=>setProfile(student),[student]);
+
+  useEffect(() => {
+    setDriveRows(placementService.getDrivesForStudent(student));
+    setExistingApplications(placementService.getApplicationsByStudent(student.Student_ID));
+  }, [dataVersion, student]);
+
+  const appliedFor=(drive:PlacementDrive)=>existingApplications.find(application=>application.driveId===drive.id);
+  const isClosed=(drive:PlacementDrive)=>drive.status==='Closed'||placementService.isDeadlinePassed(drive);
+  const eligibleRows=driveRows.filter(row=>row.eligible&&!isClosed(row.drive)&&!appliedFor(row.drive));
+  const appliedRows=driveRows.filter(row=>!!appliedFor(row.drive));
+  const closedRows=driveRows.filter(row=>!appliedFor(row.drive)&&isClosed(row.drive));
+  const ineligibleRows=driveRows.filter(row=>!row.eligible&&!isClosed(row.drive)&&!appliedFor(row.drive));
+  const visibleRows=driveView==='eligible'?eligibleRows:driveView==='applied'?appliedRows:driveView==='closed'?closedRows:ineligibleRows;
+
+  const handleApply = async (drive: PlacementDrive,resumeId:string|undefined,answers:Record<string,unknown>) => {
+    const resume=resumeId?getStudentResumes(profile).find(item=>item.resumeId===resumeId):undefined;
+    setSubmitting(true);const result=await placementService.applyToDrive(profile,drive,resume,answers);setSubmitting(false);
+    setStatusMessage({ text: result.message, type: result.success?'success':'error' });
+    if(result.success){setExistingApplications(placementService.getApplicationsByStudent(profile.Student_ID));setApplyDrive(null);}
     setTimeout(() => setStatusMessage(null), 4000);
   };
 
   return (
     <div className="space-y-6 max-w-5xl transition-colors">
+      <StudentPublishedOpportunities/>
       {/* Header Bar */}
       <div className="bg-white dark:bg-[#142024] p-6 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4 transition-colors">
         <div>
           <div className="flex items-center gap-2">
             <h2 className="text-xl font-bold text-[#263238] dark:text-[#F1F5F9]">Active Campus Placement Drives</h2>
             <span className="text-[11px] font-semibold bg-[#EAF7F8] dark:bg-[#122D29] text-[#2EA396] dark:text-[#58BDB2] px-2.5 py-0.5 rounded-full border border-[#58BDB2]/30 dark:border-[#27665E]">
-              {drives.length} Drives Available
+              {eligibleRows.length} Eligible Drive{eligibleRows.length === 1 ? '' : 's'}
             </span>
           </div>
           <p className="text-xs text-[#687572] dark:text-[#94A3B8] mt-0.5">
@@ -82,23 +108,24 @@ export const StudentPlacements: React.FC<Props> = ({ student, onNavigateTab }) =
         </div>
       )}
 
+      <nav aria-label="Drive registration categories" className="flex flex-wrap gap-2">{([['eligible',`Eligible (${eligibleRows.length})`],['applied',`Applied (${appliedRows.length})`],['ineligible',`Ineligible (${ineligibleRows.length})`],['closed',`Registration closed (${closedRows.length})`]] as const).map(([view,label])=><button key={view} onClick={()=>setDriveView(view)} className={`rounded-lg border px-3 py-2 text-xs font-semibold ${driveView===view?'border-[#2EA396] bg-[#EAF7F8] text-[#2EA396]':'border-[#E4ECEA] text-[#687572]'}`}>{label}</button>)}</nav>
+
       {/* Drives List */}
-      {drives.length === 0 ? (
+      {visibleRows.length === 0 ? (
         <div className="bg-white dark:bg-[#142024] p-12 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] text-center space-y-3 transition-colors">
           <Briefcase className="w-12 h-12 text-[#58BDB2] opacity-40 mx-auto" />
-          <h3 className="text-base font-bold text-[#263238] dark:text-[#F1F5F9]">No placement drives published yet.</h3>
+          <h3 className="text-base font-bold text-[#263238] dark:text-[#F1F5F9]">{driveView==='eligible'?'No Eligible Drives Available':driveView==='applied'?'No Applications Submitted Yet':driveView==='ineligible'?'No Ineligible Drives':'No Closed Registrations'}</h3>
           <p className="text-xs text-[#687572] dark:text-[#94A3B8] max-w-md mx-auto">
             The Central Placement Cell is currently coordinating with corporate recruiters to finalize upcoming schedules. As soon as a placement coordinator publishes a drive, it will appear here with full details.
           </p>
         </div>
       ) : (
         <div className="space-y-4">
-          {drives.map((drive) => {
-            const { eligible, reasons } = placementService.checkEligibility(student, drive);
-            const appliedRecord = existingApplications.find((a) => a.driveId === drive.id);
+          {visibleRows.map(({ drive, eligible, reasons }) => {
+            const appliedRecord = appliedFor(drive);
             const hasApplied = !!appliedRecord;
-            const driveStatus = drive.status || 'Active';
-            const canApply = eligible && driveStatus === 'Active';
+            const deadlinePassed = placementService.isDeadlinePassed(drive);
+            const registrationNotOpen=placementService.isRegistrationNotOpen(drive);const driveClosed=isClosed(drive);
 
             return (
               <div
@@ -114,21 +141,23 @@ export const StudentPlacements: React.FC<Props> = ({ student, onNavigateTab }) =
                     <div>
                       <div className="flex items-center gap-2">
                         <h3 className="text-base font-bold text-[#263238] dark:text-[#F1F5F9]">{drive.companyName}</h3>
-                        <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                            driveStatus === 'Closed'
-                              ? 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'
-                              : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60'
-                          }`}
-                        >
-                          {driveStatus}
-                        </span>
+                        {drive.status && (
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                              drive.status === 'Closed'
+                                ? 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'
+                                : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60'
+                            }`}
+                          >
+                            {drive.status}
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs font-semibold text-[#58BDB2]">{drive.role}</p>
                       <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#687572] dark:text-[#94A3B8] mt-1">
                         <span className="flex items-center gap-1">
                           <MapPin className="w-3 h-3 text-[#58BDB2]" />
-                          <span>{drive.location}</span>
+                          <span>{drive.location || 'Location not specified'}</span>
                         </span>
                         <span>·</span>
                         <span className="flex items-center gap-1">
@@ -151,7 +180,10 @@ export const StudentPlacements: React.FC<Props> = ({ student, onNavigateTab }) =
                   </div>
                 </div>
 
-                <p className="text-xs text-[#687572] dark:text-[#94A3B8] leading-relaxed">{drive.description}</p>
+                <p className="text-xs text-[#687572] dark:text-[#94A3B8] leading-relaxed">{drive.description || 'No job description provided.'}</p>
+                {drive.eligibilityNotes && (
+                  <p className="text-[11px] text-[#687572] dark:text-[#94A3B8]"><strong>Additional criteria:</strong> {drive.eligibilityNotes}</p>
+                )}
 
                 {/* Eligibility, Branches, and Skills Matrix */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs bg-[#F7FBFB] dark:bg-[#0E171A] p-3.5 rounded-xl border border-[#E4ECEA] dark:border-[#1F333A]">
@@ -174,7 +206,7 @@ export const StudentPlacements: React.FC<Props> = ({ student, onNavigateTab }) =
                       </div>
                       <div className="flex items-center justify-between">
                         <span>Target Graduation Batch:</span>
-                        <span>{drive.eligibility.graduationYear}</span>
+                        <span>{drive.eligibility.graduationYear || 'Any'}</span>
                       </div>
                     </div>
 
@@ -185,7 +217,7 @@ export const StudentPlacements: React.FC<Props> = ({ student, onNavigateTab }) =
                       </span>
                       <div className="flex flex-wrap gap-1">
                         {(drive.eligibility.allowedBranches || []).map((branch) => {
-                          const isStudentBranch = branch === student.Branch;
+                          const isStudentBranch = branch.trim().toLowerCase() === (student.Branch || '').trim().toLowerCase();
                           return (
                             <span
                               key={branch}
@@ -246,7 +278,7 @@ export const StudentPlacements: React.FC<Props> = ({ student, onNavigateTab }) =
                         <span>Application Status: {appliedRecord.status}</span>
                       </span>
                       <span className="text-[10px] text-blue-800 dark:text-blue-300">
-                        Applied on {appliedRecord.appliedDate}
+                        Applied on {appliedRecord.appliedAt ? new Date(appliedRecord.appliedAt).toLocaleString() : appliedRecord.appliedDate}
                       </span>
                     </div>
                     {appliedRecord.stageNotes && (
@@ -263,17 +295,12 @@ export const StudentPlacements: React.FC<Props> = ({ student, onNavigateTab }) =
                     {hasApplied ? (
                       <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900/50">
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Already Applied</span>
-                      </span>
-                    ) : canApply ? (
-                      <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                        <span>Eligible</span>
+                        <span>Application Submitted</span>
                       </span>
                     ) : eligible ? (
-                      <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60">
-                        <Clock className="w-3.5 h-3.5" />
-                        <span>Eligible when drive opens</span>
+                      <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <span>Eligible to Apply</span>
                       </span>
                     ) : (
                       <div className="text-[11px] text-red-600 dark:text-red-400 space-y-0.5">
@@ -288,7 +315,7 @@ export const StudentPlacements: React.FC<Props> = ({ student, onNavigateTab }) =
 
                   <div className="flex items-center gap-3">
                     <span className="text-[11px] text-[#687572] dark:text-[#94A3B8]">
-                      Registration Deadline: <strong className="text-[#263238] dark:text-[#F1F5F9]">{drive.applicationDeadline}</strong>
+                          Registration Deadline: <strong className="text-[#263238] dark:text-[#F1F5F9]">{drive.applicationDeadline}</strong>{drive.registrationStart&&<> · Opens {drive.registrationStart}</>}
                     </span>
 
                     {hasApplied ? (
@@ -300,15 +327,15 @@ export const StudentPlacements: React.FC<Props> = ({ student, onNavigateTab }) =
                       </button>
                     ) : (
                       <button
-                        disabled={!canApply}
-                        onClick={() => handleApply(drive)}
+                        disabled={!eligible || deadlinePassed || registrationNotOpen || driveClosed}
+                        onClick={() => setApplyDrive(drive)}
                         className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
-                          canApply
+                          eligible && !deadlinePassed && !registrationNotOpen && !driveClosed
                             ? 'bg-[#58BDB2] text-white hover:bg-[#48a99f] shadow-xs cursor-pointer'
                             : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-400 dark:text-neutral-500 cursor-not-allowed'
                         }`}
                       >
-                        <span>Submit Application</span>
+                        <span>{driveClosed?'Registration Closed':deadlinePassed?'Deadline Passed':registrationNotOpen?'Registration Not Open':'Register'}</span>
                         <ArrowRight className="w-3.5 h-3.5" />
                       </button>
                     )}
@@ -319,6 +346,8 @@ export const StudentPlacements: React.FC<Props> = ({ student, onNavigateTab }) =
           })}
         </div>
       )}
+      {applyDrive&&<StudentApplyModal drive={applyDrive} student={profile} busy={submitting} onCancel={()=>setApplyDrive(null)} onUpload={()=>setResumeUploadOpen(true)} onSubmit={(resumeId,answers)=>void handleApply(applyDrive,resumeId,answers)}/>}
+      <StudentResumeUploadModal isOpen={resumeUploadOpen} student={profile} onClose={()=>setResumeUploadOpen(false)} onComplete={updated=>{setProfile(updated);onStudentUpdated?.(updated);}}/>
     </div>
   );
 };

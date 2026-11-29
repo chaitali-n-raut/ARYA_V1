@@ -4,7 +4,17 @@ dist/
 coverage/
 .DS_Store
 *.log
-.env*
+
+# Environment secrets
+.env
+.env.*
 !.env.example
+
+# Private data and uploads
+backend/data/
+backend/uploads/
+uploads/
+
+# Python generated files
 __pycache__/
 *.py[cod]

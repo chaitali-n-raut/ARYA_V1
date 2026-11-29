@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
 import { StudentRecord } from '../../types';
 import { studentService } from '../../services/studentService';
+import { getProfileCompletion } from '../../services/readinessService';
+import { apiClient } from '../../services/apiClient';
+import { getStudentResumes, withResumeLibrary } from '../../services/resumeLibrary';
 import { StudentResumeUploadModal } from './StudentResumeUploadModal';
 import {
   User,
@@ -23,28 +26,50 @@ import {
 
 interface Props {
   student: StudentRecord;
-  onUpdateSuccess: () => void;
+  registeredName: string;
+  onUpdateSuccess: (updated?: StudentRecord) => void;
 }
 
-export const StudentProfile: React.FC<Props> = ({ student, onUpdateSuccess }) => {
-  const [formData, setFormData] = useState<StudentRecord>({ ...student });
+export const StudentProfile: React.FC<Props> = ({ student, registeredName, onUpdateSuccess }) => {
+  const [formData, setFormData] = useState<StudentRecord>({
+    ...student,
+    Full_Name: registeredName.trim() || student.Full_Name
+  });
   const [newSkill, setNewSkill] = useState('');
   const [newCert, setNewCert] = useState('');
   const [newProject, setNewProject] = useState('');
   const [newInternship, setNewInternship] = useState('');
+  const [newAchievement, setNewAchievement] = useState('');
+  const [semesterInput, setSemesterInput] = useState('');
+  const [sgpaInput, setSgpaInput] = useState('');
+  const [semesterError, setSemesterError] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
+  const [profileError, setProfileError] = useState('');
+  const [saving, setSaving] = useState(false);
   const [resumeModalOpen, setResumeModalOpen] = useState(false);
+  const [resumeError, setResumeError] = useState('');
 
   // Sync with prop when student updates
   React.useEffect(() => {
-    setFormData({ ...student });
-  }, [student]);
+    setFormData({
+      ...student,
+      Full_Name: registeredName.trim() || student.Full_Name
+    });
+  }, [student, registeredName]);
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const grades = formData.Semester_Grades || [];
+    const semesterNumbers = grades.map((grade:any) => typeof grade.semester === 'number'
+      ? grade.semester : Number(String(grade.sem || '').match(/\d+/)?.[0]));
+    if (grades.some((grade:any,index:number) => !Number.isInteger(semesterNumbers[index]) || semesterNumbers[index] < 1 || semesterNumbers[index] > 12 || !Number.isFinite(grade.sgpa) || grade.sgpa < 0 || grade.sgpa > 10) || new Set(semesterNumbers).size !== semesterNumbers.length) {
+      setSemesterError('Semester records must have unique semester numbers (1–12) and SGPA values from 0 to 10.');
+      return;
+    }
+    setSemesterError(null);
     const lcSolved = formData.Coding_Activity?.leetcodeSolved ?? 0;
     const ccSolved = formData.Coding_Activity?.codechefSolved ?? 0;
-    const totalProblems = lcSolved + ccSolved;
+    const totalProblems = lcSolved + ccSolved > 0 ? lcSolved + ccSolved : Number(formData.Coding_Activity?.problemsSolved || 0);
 
     const updatedRecord: StudentRecord = {
       ...formData,
@@ -57,10 +82,45 @@ export const StudentProfile: React.FC<Props> = ({ student, onUpdateSuccess }) =>
       isProfileCompleted: true,
       UpdatedAt: new Date().toISOString()
     };
-    studentService.updateStudent(updatedRecord);
-    setSaveStatus('Profile updated successfully!');
-    onUpdateSuccess();
-    setTimeout(() => setSaveStatus(null), 3500);
+    setProfileError('');
+    setSaving(true);
+    try {
+      const saved = await studentService.updateStudent(updatedRecord);
+      setFormData(saved);
+      onUpdateSuccess(saved);
+      setSaveStatus('Profile updated successfully!');
+      setTimeout(() => setSaveStatus(null), 3500);
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : 'Could not save profile changes. Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const addSemesterGrade = () => {
+    const semester=Number(semesterInput),sgpa=Number(sgpaInput);
+    const grades=formData.Semester_Grades||[];
+    const recordedNumbers=grades.map((grade:any)=>typeof grade.semester==='number'?grade.semester:Number(String(grade.sem||'').match(/\d+/)?.[0]));
+    if(!Number.isInteger(semester)||semester<1||semester>12){setSemesterError('Enter a semester number from 1 to 12.');return;}
+    if(!sgpaInput.trim()||!Number.isFinite(sgpa)||sgpa<0||sgpa>10){setSemesterError('Enter an SGPA from 0 to 10.');return;}
+    if(recordedNumbers.includes(semester)){setSemesterError(`Semester ${semester} is already recorded.`);return;}
+    setFormData({...formData,Semester_Grades:[...grades,{semester,sgpa}].sort((a:any,b:any)=>Number(a.semester??String(a.sem).match(/\d+/)?.[0])-Number(b.semester??String(b.sem).match(/\d+/)?.[0]))});
+    setSemesterInput('');setSgpaInput('');setSemesterError(null);
+  };
+
+  const removeSemesterGrade = (semester:number) => {
+    setFormData({...formData,Semester_Grades:(formData.Semester_Grades||[]).filter((grade:any)=>Number(grade.semester??String(grade.sem).match(/\d+/)?.[0])!==semester)});
+    setSemesterError(null);
+  };
+
+  const updateResumeLibrary = (resumes:StudentRecord['Resumes']) => {
+    const next=withResumeLibrary(formData,resumes||[]);setFormData(next);studentService.updateLocalStudent(next);onUpdateSuccess(next);
+  };
+  const removeResume = async(resumeId:string) => {
+    setResumeError('');try{const result=await apiClient.deleteResume(student.Student_ID,resumeId);updateResumeLibrary(result.resumes);}catch(error){setResumeError(error instanceof Error?error.message:'Could not delete resume.');}
+  };
+  const setDefaultResume = async(resumeId:string) => {
+    setResumeError('');try{const result=await apiClient.setDefaultResume(student.Student_ID,resumeId);updateResumeLibrary(result.resumes);}catch(error){setResumeError(error instanceof Error?error.message:'Could not update default resume.');}
   };
 
   const handleAddSkill = () => {
@@ -128,9 +188,12 @@ export const StudentProfile: React.FC<Props> = ({ student, onUpdateSuccess }) =>
     });
   };
 
+  const addAchievement=()=>{const value=newAchievement.trim();if(!value)return;setFormData(old=>({...old,Achievements:[...new Set([...(old.Achievements||[]),value])]}));setNewAchievement('');};
+
   const lcCount = formData.Coding_Activity?.leetcodeSolved ?? 0;
   const ccCount = formData.Coding_Activity?.codechefSolved ?? 0;
-  const totalSolved = lcCount + ccCount;
+  const totalSolved = lcCount + ccCount > 0 ? lcCount + ccCount : formData.Coding_Activity?.problemsSolved || 0;
+  const completion = getProfileCompletion(formData);
 
   return (
     <form onSubmit={handleSave} className="space-y-6 max-w-5xl">
@@ -144,7 +207,7 @@ export const StudentProfile: React.FC<Props> = ({ student, onUpdateSuccess }) =>
             </span>
           </h2>
           <p className="text-xs text-[#687572] dark:text-[#94A3B8]">
-            Enter your LeetCode & CodeChef problems solved, Aptitude, Soft skills, and academics, or upload your resume to autofill everything.
+            Record your academic and professional information. Profile completion counts only populated sections; mentor assignment is managed separately.
           </p>
         </div>
 
@@ -162,7 +225,7 @@ export const StudentProfile: React.FC<Props> = ({ student, onUpdateSuccess }) =>
             className="flex items-center gap-1.5 px-3.5 py-2 bg-[#EAF7F8] dark:bg-[#142A2D] hover:bg-[#DDF5F0] dark:hover:bg-[#1A383C] text-[#2EA396] dark:text-[#58BDB2] border border-[#58BDB2]/30 dark:border-[#27665E] rounded-xl text-xs font-semibold transition-colors cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
-            <span>Autofill from Resume</span>
+            <span>Upload Resume</span>
           </button>
 
           <button
@@ -175,6 +238,12 @@ export const StudentProfile: React.FC<Props> = ({ student, onUpdateSuccess }) =>
         </div>
       </div>
 
+      <section className="bg-white dark:bg-[#142024] p-5 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] space-y-3">
+        <div className="flex items-center justify-between gap-3"><div><h3 className="text-sm font-bold text-[#263238] dark:text-[#F1F5F9]">Profile Completion</h3><p className="text-xs text-[#687572] dark:text-[#94A3B8]">Eight equally weighted sections. A section counts only when its profile fields contain recorded information.</p></div><strong className="text-lg text-[#2EA396]">{completion.percentage}%</strong></div>
+        <div className="h-2 rounded-full bg-[#EAF7F8] overflow-hidden"><div className="h-full bg-[#58BDB2]" style={{width:`${completion.percentage}%`}} /></div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">{completion.sections.map(section=><div key={section.id} className="flex justify-between gap-2"><span>{section.label}</span><span className={section.complete?'text-[#2EA396]':'text-[#687572]'}>{section.complete?'Recorded':'Not recorded'}</span></div>)}</div>
+      </section>
+
       {/* Resume Ingestion Callout Banner */}
       <div className="bg-gradient-to-r from-[#EAF7F8] via-white to-[#DDF5F0]/60 dark:from-[#11312D] dark:via-[#142226] dark:to-[#0F1E22] p-5 rounded-2xl border border-[#58BDB2]/30 dark:border-[#27665E] flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors">
         <div className="flex items-start gap-3">
@@ -182,9 +251,9 @@ export const StudentProfile: React.FC<Props> = ({ student, onUpdateSuccess }) =>
             <FileText className="w-5 h-5" />
           </div>
           <div className="space-y-0.5">
-            <h3 className="text-xs font-bold text-[#263238] dark:text-[#F1F5F9]">Instant Autofill with Resume AI</h3>
+            <h3 className="text-xs font-bold text-[#263238] dark:text-[#F1F5F9]">Resume file storage</h3>
             <p className="text-[11px] text-[#687572] dark:text-[#94A3B8]">
-              Have an updated resume? Upload it to automatically extract LeetCode, CodeChef, Aptitude, Soft skills, and skills in seconds.
+              Upload a PDF, DOC, TXT, or DOCX file (up to 5 MB). Review evidence and descriptions before accepting profile updates.
             </p>
           </div>
         </div>
@@ -221,9 +290,9 @@ export const StudentProfile: React.FC<Props> = ({ student, onUpdateSuccess }) =>
             <label className="text-[#687572] dark:text-[#94A3B8] font-semibold block mb-1">Full Legal Name</label>
             <input
               type="text"
-              value={formData.Full_Name}
-              onChange={(e) => setFormData({ ...formData, Full_Name: e.target.value })}
-              className="w-full bg-white dark:bg-[#0D1518] px-3 py-2 rounded-lg border border-[#E4ECEA] dark:border-[#22353B] text-[#263238] dark:text-[#F1F5F9] focus:border-[#58BDB2] focus:outline-none"
+              readOnly
+              value={registeredName.trim() || formData.Full_Name}
+              className="w-full bg-[#F7FBFB] dark:bg-[#0D1518] px-3 py-2 rounded-lg border border-[#E4ECEA] dark:border-[#22353B] text-[#263238] dark:text-[#F1F5F9] cursor-not-allowed"
             />
           </div>
 
@@ -296,6 +365,18 @@ export const StudentProfile: React.FC<Props> = ({ student, onUpdateSuccess }) =>
               className="w-full bg-white dark:bg-[#0D1518] px-3 py-2 rounded-lg border border-[#E4ECEA] dark:border-[#22353B] text-[#263238] dark:text-[#F1F5F9]"
             />
           </div>
+          <div><label className="text-[#687572] dark:text-[#94A3B8] font-semibold block mb-1">Degree</label><input type="text" value={formData.Degree||''} onChange={e=>setFormData({...formData,Degree:e.target.value})} placeholder="B.Tech, B.Sc, etc." className="w-full bg-white dark:bg-[#0D1518] px-3 py-2 rounded-lg border border-[#E4ECEA] dark:border-[#22353B] text-[#263238] dark:text-[#F1F5F9]" /></div>
+          <div><label className="text-[#687572] dark:text-[#94A3B8] font-semibold block mb-1">Department</label><input type="text" value={formData.Department||''} onChange={e=>setFormData({...formData,Department:e.target.value})} className="w-full bg-white dark:bg-[#0D1518] px-3 py-2 rounded-lg border border-[#E4ECEA] dark:border-[#22353B] text-[#263238] dark:text-[#F1F5F9]" /></div>
+          <div><label className="text-[#687572] dark:text-[#94A3B8] font-semibold block mb-1">Branch</label><input type="text" value={formData.Branch||''} onChange={e=>setFormData({...formData,Branch:e.target.value})} className="w-full bg-white dark:bg-[#0D1518] px-3 py-2 rounded-lg border border-[#E4ECEA] dark:border-[#22353B] text-[#263238] dark:text-[#F1F5F9]" /></div>
+          <div><label className="text-[#687572] dark:text-[#94A3B8] font-semibold block mb-1">Current Year</label><input type="number" min="1" max="6" value={formData.Year||''} onChange={e=>setFormData({...formData,Year:parseInt(e.target.value,10)||0})} className="w-full bg-white dark:bg-[#0D1518] px-3 py-2 rounded-lg border border-[#E4ECEA] dark:border-[#22353B] text-[#263238] dark:text-[#F1F5F9]" /></div>
+          <div><label className="text-[#687572] dark:text-[#94A3B8] font-semibold block mb-1">Current Semester (optional)</label><input type="number" min="1" max="12" value={formData.Current_Semester||''} onChange={e=>setFormData({...formData,Current_Semester:e.target.value?parseInt(e.target.value,10):null})} className="w-full bg-white dark:bg-[#0D1518] px-3 py-2 rounded-lg border border-[#E4ECEA] dark:border-[#22353B] text-[#263238] dark:text-[#F1F5F9]" /></div>
+        </div>
+
+        <div className="border-t border-[#E4ECEA] dark:border-[#1F333A] pt-4 space-y-3">
+          <div><h4 className="text-sm font-bold text-[#263238] dark:text-[#F1F5F9]">Semester-wise SGPA</h4><p className="text-xs text-[#687572] dark:text-[#94A3B8]">Only semesters you enter are stored. Missing semesters are never inferred from CGPA.</p></div>
+          {(formData.Semester_Grades||[]).length===0?<p className="text-xs italic text-[#687572] dark:text-[#94A3B8]">Semester-wise SGPA: Not recorded</p>:<div className="flex flex-wrap gap-2">{(formData.Semester_Grades||[]).map((grade:any)=><div key={grade.semester??grade.sem} className="flex items-center gap-2 rounded-lg bg-[#F7FBFB] dark:bg-[#0E171A] px-3 py-2 text-xs"><span>Sem {grade.semester??String(grade.sem).match(/\d+/)?.[0]} · SGPA {Number(grade.sgpa).toFixed(2)}</span><button type="button" onClick={()=>removeSemesterGrade(Number(grade.semester??String(grade.sem).match(/\d+/)?.[0]))} className="text-red-500" aria-label="Remove semester result">×</button></div>)}</div>}
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2"><input type="number" min="1" max="12" value={semesterInput} onChange={e=>setSemesterInput(e.target.value)} placeholder="Semester number" aria-label="Semester number" className="text-xs px-3 py-2 rounded-lg border border-[#E4ECEA] dark:border-[#22353B] bg-[#F7FBFB] dark:bg-[#0D1518]"/><input type="number" min="0" max="10" step="0.01" value={sgpaInput} onChange={e=>setSgpaInput(e.target.value)} placeholder="SGPA (0–10)" aria-label="SGPA" className="text-xs px-3 py-2 rounded-lg border border-[#E4ECEA] dark:border-[#22353B] bg-[#F7FBFB] dark:bg-[#0D1518]"/><button type="button" onClick={addSemesterGrade} className="px-4 py-2 bg-[#EAF7F8] text-[#2EA396] rounded-lg text-xs font-semibold">Add semester</button></div>
+          {semesterError&&<p role="alert" className="text-xs text-red-600">{semesterError}</p>}
         </div>
       </div>
 
@@ -659,6 +740,27 @@ export const StudentProfile: React.FC<Props> = ({ student, onUpdateSuccess }) =>
         </div>
       </div>
 
+      <section className="bg-white dark:bg-[#142024] p-6 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs space-y-3">
+        <h3 className="text-sm font-bold text-[#263238] dark:text-[#F1F5F9]">Achievements and extracurricular activities</h3>
+        {(formData.Achievements||[]).map((achievement,index)=><div key={`${index}-${achievement}`} className="flex items-start justify-between gap-3 rounded-lg bg-[#F7FBFB] dark:bg-[#0D1518] p-3 text-xs"><span>{achievement}</span><button type="button" onClick={()=>setFormData({...formData,Achievements:(formData.Achievements||[]).filter((_,i)=>i!==index)})} className="text-red-500" aria-label="Remove achievement"><X className="h-3.5 w-3.5"/></button></div>)}
+        <div className="flex gap-2"><input value={newAchievement} onChange={e=>setNewAchievement(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();addAchievement();}}} placeholder="Add award, hackathon, publication, leadership or volunteering" className="flex-1 rounded-lg border border-[#E4ECEA] bg-[#F7FBFB] px-3 py-2 text-xs dark:border-[#1F333A] dark:bg-[#0D1518]"/><button type="button" onClick={addAchievement} className="rounded-lg border px-3 py-2 text-xs font-semibold">Add</button></div>
+      </section>
+
+      {Object.values(formData.ResumeActivities||{}).some(records=>!!records?.length)&&<section className="bg-white dark:bg-[#142024] p-6 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs space-y-3">
+        <h3 className="text-sm font-bold text-[#263238] dark:text-[#F1F5F9]">Additional resume experience</h3>
+        {Object.entries(formData.ResumeActivities||{}).flatMap(([category,records])=>(records||[]).map(record=>({category,record}))).map(({category,record},index)=><article key={`${category}-${index}-${record.title}`} className="rounded-lg bg-[#F7FBFB] dark:bg-[#0D1518] p-3 text-xs space-y-1">
+          <div className="font-semibold text-[#263238] dark:text-white">{record.title}</div>
+          <div className="text-[#687572] dark:text-[#94A3B8]">{category.replace(/_/g,' ')}{record.role?` · ${record.role}`:''}{record.organization?` · ${record.organization}`:''}{record.duration?` · ${record.duration}`:''}</div>
+          {record.description?.text&&<p>{record.description.text}</p>}
+        </article>)}
+      </section>}
+
+      <section className="bg-white dark:bg-[#142024] p-5 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3"><div><h3 className="text-sm font-bold text-[#263238] dark:text-[#F1F5F9]">Resume Library</h3><p className="text-xs text-[#687572] dark:text-[#94A3B8]">Keep role-specific resumes and choose one when applying to each drive.</p></div><button type="button" onClick={()=>setResumeModalOpen(true)} className="px-4 py-2 rounded-lg bg-[#EAF7F8] text-[#2EA396] text-xs font-semibold">+ Upload New Resume</button></div>
+        {resumeError&&<p role="alert" className="text-xs text-red-600">{resumeError}</p>}
+        {getStudentResumes(formData).length===0?<p className="text-xs text-[#687572] dark:text-[#94A3B8]">No resume recorded.</p>:<div className="grid md:grid-cols-2 gap-3">{getStudentResumes(formData).map(resume=><div key={resume.resumeId} className="rounded-xl border border-[#E4ECEA] dark:border-[#1F333A] p-3 space-y-2"><div className="flex items-start justify-between gap-2"><div><div className="text-sm font-semibold text-[#263238] dark:text-white">{resume.label}{resume.isDefault?' · Default':''}</div><div className="text-xs text-[#687572] dark:text-[#94A3B8]">Target Role: {resume.targetRole||'General'}</div><div className="text-xs text-[#687572] dark:text-[#94A3B8] break-all">File: {resume.fileName}</div></div><span className="text-[10px] rounded-full px-2 py-1 bg-[#EAF7F8] text-[#2EA396]">{resume.parsingStatus}</span></div><div className="text-[11px] text-[#687572] dark:text-[#94A3B8]">Uploaded: {resume.uploadedAt?new Date(resume.uploadedAt).toLocaleDateString():'date not recorded'}</div><div className="flex gap-2"><a href={apiClient.resumeUrl(student.Student_ID,resume.resumeId)} target="_blank" rel="noreferrer" className="text-xs text-[#2EA396] underline">View / Download</a>{!resume.isDefault&&<button type="button" onClick={()=>void setDefaultResume(resume.resumeId)} className="text-xs text-[#2EA396] underline">Set default</button>}<button type="button" onClick={()=>void removeResume(resume.resumeId)} className="text-xs text-red-600 underline">Delete</button></div></div>)}</div>}
+      </section>
+
       {/* Bottom Save Action */}
       <div className="p-4 bg-white dark:bg-[#142024] rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs flex items-center justify-between transition-colors">
         <div className="text-xs text-[#687572] dark:text-[#94A3B8]">
@@ -666,20 +768,22 @@ export const StudentProfile: React.FC<Props> = ({ student, onUpdateSuccess }) =>
         </div>
         <button
           type="submit"
-          className="flex items-center gap-1.5 px-6 py-2.5 bg-[#58BDB2] hover:bg-[#48a99f] text-white rounded-xl text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+          disabled={saving}
+          className="flex items-center gap-1.5 px-6 py-2.5 bg-[#58BDB2] hover:bg-[#48a99f] disabled:opacity-60 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors cursor-pointer"
         >
           <Save className="w-4 h-4" />
-          <span>Save Profile Changes</span>
+          <span>{saving ? 'Saving…' : 'Save Profile Changes'}</span>
         </button>
       </div>
+      {profileError && <p role="alert" className="text-xs text-red-700 dark:text-red-300">{profileError}</p>}
 
       <StudentResumeUploadModal
         isOpen={resumeModalOpen}
-        student={student}
+        student={formData}
         onClose={() => setResumeModalOpen(false)}
         onComplete={(updated) => {
           setFormData(updated);
-          onUpdateSuccess();
+          onUpdateSuccess(updated);
         }}
       />
     </form>

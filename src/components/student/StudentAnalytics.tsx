@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { StudentRecord } from '../../types';
 import { readinessService, hasStudentRecordData } from '../../services/readinessService';
-import { studentService } from '../../services/studentService';
 import { StudentResumeUploadModal } from './StudentResumeUploadModal';
+import { CareerRecommendationsPanel } from './StudentCareerPaths';
 import {
   BarChart3,
   TrendingUp,
@@ -23,7 +23,7 @@ import {
 interface Props {
   student: StudentRecord;
   onNavigateTab?: (tab: string) => void;
-  onUpdateSuccess?: () => void;
+  onUpdateSuccess?: (updated?: StudentRecord) => void;
 }
 
 export const StudentAnalytics: React.FC<Props> = ({
@@ -44,8 +44,7 @@ export const StudentAnalytics: React.FC<Props> = ({
           student={student}
           onClose={() => setResumeModalOpen(false)}
           onComplete={(updated) => {
-            studentService.updateStudent(updated);
-            if (onUpdateSuccess) onUpdateSuccess();
+            if (onUpdateSuccess) onUpdateSuccess(updated);
             setResumeModalOpen(false);
           }}
         />
@@ -77,7 +76,7 @@ export const StudentAnalytics: React.FC<Props> = ({
               No Analytics Data Available Yet
             </h2>
             <p className="text-xs md:text-sm text-[#687572] dark:text-[#94A3B8] leading-relaxed">
-              Your longitudinal academic trends, semester performance, skill metrics, and readiness trajectory will be generated only after you complete your profile, upload your resume, or your faculty/mentor imports your academic records.
+              Analytics use profile fields and academic records actually stored in your account. Missing records are shown as not recorded; nothing is generated from CGPA or resume filenames.
             </p>
           </div>
 
@@ -90,10 +89,10 @@ export const StudentAnalytics: React.FC<Props> = ({
                   <Upload className="w-5 h-5" />
                 </div>
                 <h3 className="text-sm font-bold text-[#263238] dark:text-[#F1F5F9]">
-                  Upload Resume for Autofill
+                  Upload Resume
                 </h3>
                 <p className="text-xs text-[#687572] dark:text-[#94A3B8] leading-relaxed">
-                  Extract CGPA, validated technical skills, certifications, and portfolio projects from your PDF or text resume in seconds.
+                  Extract text from a PDF, TXT, or DOCX locally, then review every detected profile value before applying it.
                 </p>
               </div>
 
@@ -195,6 +194,7 @@ export const StudentAnalytics: React.FC<Props> = ({
             </div>
           </div>
         </div>
+        <CareerRecommendationsPanel student={student} />
       </div>
     );
   }
@@ -202,19 +202,18 @@ export const StudentAnalytics: React.FC<Props> = ({
   // --- Real Data Render (When student or faculty has added data) ---
   const readiness = readinessService.evaluateStudentReadiness(student);
 
-  // Compute semester progression from actual data
-  const semCount = Math.min(8, Math.max(2, student.Year * 2));
-  const semesters = student.Semester_Grades && student.Semester_Grades.length > 0
-    ? student.Semester_Grades
-    : Array.from({ length: semCount }, (_, idx) => {
-        const semNum = idx + 1;
-        const diff = (idx - (semCount - 1)) * 0.1;
-        const gpa = Number(Math.max(4.0, Math.min(10.0, student.CGPA + diff)).toFixed(2));
-        return {
-          sem: `Sem ${semNum}`,
-          sgpa: idx === semCount - 1 ? student.CGPA : gpa
-        };
-      });
+  const semesters = student.Semester_Grades || [];
+  const hasAcademicProfileData = student.CGPA > 0 || student.Attendance_Percentage > 0 || (student.isProfileCompleted === true && student.Backlogs >= 0);
+  const hasDimensionEvidence = (name:string) => {
+    if(name==='Academic Mastery')return hasAcademicProfileData;
+    if(name==='Technical Competency')return (student.Technical_Skills||[]).length>0;
+    if(name==='Hands-on Projects')return (student.Projects||[]).length>0;
+    if(name==='Industry Certifications')return (student.Certifications||[]).length>0;
+    if(name.includes('Coding'))return (student.Coding_Activity?.problemsSolved||0)>0;
+    if(name.includes('Aptitude'))return student.Aptitude_Score>0||student.Communication_Score>0;
+    return false;
+  };
+  const recordedValue=(value:number)=>value>0||student.isProfileCompleted===true;
 
   // Categorize actual technical skills
   const skills = student.Technical_Skills || [];
@@ -240,18 +239,18 @@ export const StudentAnalytics: React.FC<Props> = ({
           <div className="flex items-center gap-2">
             <h2 className="text-xl font-bold text-[#263238] dark:text-[#F1F5F9]">Student Analytics & Trajectory</h2>
             <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 font-semibold border border-emerald-200 dark:border-emerald-800/60">
-              Verified Records Active
+              Profile data recorded
             </span>
           </div>
           <p className="text-xs text-[#687572] dark:text-[#94A3B8] mt-0.5">
-            Calculated from student academic records, validated technical skills, projects, and coding volume.
+            Profile-based dimensions use recorded fields and are separate from the ML Placement Estimate and Preparation Breakdown Score.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <span className="text-xs text-[#687572] dark:text-[#94A3B8]">Target Role:</span>
           <span className="text-xs font-semibold text-[#2EA396] dark:text-[#58BDB2] bg-[#EAF7F8] dark:bg-[#122D29] px-2.5 py-1 rounded-lg border border-[#58BDB2]/30 dark:border-[#27665E]">
-            {student.Target_Role || 'General Software Engineering'}
+            {student.Target_Role || 'Not recorded'}
           </span>
         </div>
       </div>
@@ -266,15 +265,15 @@ export const StudentAnalytics: React.FC<Props> = ({
               <span>Academic SGPA Progression</span>
             </h3>
             <span className="text-xs font-mono font-bold text-[#2EA396] dark:text-[#58BDB2]">
-              Verified CGPA: {student.CGPA.toFixed(2)}
+              CGPA: {recordedValue(student.CGPA)?student.CGPA.toFixed(2):'Not recorded'}
             </span>
           </div>
 
           <div className="space-y-3 pt-2">
-            {semesters.map((s) => (
-              <div key={s.sem} className="space-y-1 text-xs">
+            {semesters.length===0?<p className="text-xs italic text-[#687572] dark:text-[#94A3B8]">Semester-wise SGPA has not been recorded yet.</p>:semesters.map((s:any) => (
+              <div key={s.semester??s.sem} className="space-y-1 text-xs">
                 <div className="flex justify-between text-[#687572] dark:text-[#94A3B8]">
-                  <span className="font-medium text-[#263238] dark:text-[#F1F5F9]">{s.sem}</span>
+                  <span className="font-medium text-[#263238] dark:text-[#F1F5F9]">Semester {s.semester??String(s.sem).match(/\d+/)?.[0]}</span>
                   <span className="font-mono font-bold text-[#263238] dark:text-[#F1F5F9]">
                     {s.sgpa.toFixed(2)} / 10.0
                   </span>
@@ -290,8 +289,8 @@ export const StudentAnalytics: React.FC<Props> = ({
           </div>
 
           <div className="pt-2 border-t border-[#E4ECEA] dark:border-[#1F333A] flex items-center justify-between text-[11px] text-[#687572] dark:text-[#94A3B8]">
-            <span>Active Backlogs: <strong className={student.Backlogs > 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-700 dark:text-emerald-400'}>{student.Backlogs}</strong></span>
-            <span>Attendance: <strong className="text-[#263238] dark:text-[#F1F5F9]">{student.Attendance_Percentage}%</strong></span>
+            <span>Active Backlogs: <strong className={student.Backlogs > 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-700 dark:text-emerald-400'}>{recordedValue(student.Backlogs)?student.Backlogs:'Not recorded'}</strong></span>
+            <span>Attendance: <strong className="text-[#263238] dark:text-[#F1F5F9]">{recordedValue(student.Attendance_Percentage)?`${student.Attendance_Percentage}%`:'Not recorded'}</strong></span>
           </div>
         </div>
 
@@ -300,32 +299,30 @@ export const StudentAnalytics: React.FC<Props> = ({
           <div className="flex items-center justify-between border-b border-[#E4ECEA] dark:border-[#1F333A] pb-3">
             <h3 className="text-sm font-bold text-[#263238] dark:text-[#F1F5F9] flex items-center gap-2">
               <Layers className="w-4 h-4 text-[#8B5CF6]" />
-              <span>Placement Dimension Scores</span>
+              <span>Placement Dimension Overview</span>
             </h3>
-            <span className="text-xs font-mono font-bold text-[#2EA396] dark:text-[#58BDB2]">
-              {readiness.overallScore}% Overall
-            </span>
           </div>
+          <p className="text-[11px] text-[#687572] dark:text-[#94A3B8]">Rule-based profile summary. Dimensions without recorded evidence show “Not enough data”; this is not the ML estimate.</p>
 
           <div className="space-y-3 pt-2">
             {readiness.dimensions.map((d) => (
               <div key={d.name} className="space-y-1 text-xs">
                 <div className="flex justify-between text-[#687572] dark:text-[#94A3B8]">
                   <span className="font-medium text-[#263238] dark:text-[#F1F5F9]">{d.name}</span>
-                  <span className="font-mono font-bold text-[#263238] dark:text-[#F1F5F9]">{d.score}%</span>
+                  <span className="font-mono font-bold text-[#263238] dark:text-[#F1F5F9]">{hasDimensionEvidence(d.name)?`${d.score}%`:'Not enough data'}</span>
                 </div>
-                <div className="w-full h-2 bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] rounded-full overflow-hidden">
+                {hasDimensionEvidence(d.name)&&<div className="w-full h-2 bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] rounded-full overflow-hidden">
                   <div
                     className="h-full bg-[#58BDB2] rounded-full transition-all duration-500"
                     style={{ width: `${d.score}%` }}
                   />
-                </div>
+                </div>}
               </div>
             ))}
           </div>
 
           <div className="pt-2 border-t border-[#E4ECEA] dark:border-[#1F333A] text-[11px] text-[#687572] dark:text-[#94A3B8]">
-            Readiness Tier: <strong className="text-[#2EA396] dark:text-[#58BDB2]">{readiness.tier}</strong>
+            Recorded dimensions: <strong className="text-[#2EA396] dark:text-[#58BDB2]">{readiness.dimensions.filter(d=>hasDimensionEvidence(d.name)).length} / {readiness.dimensions.length}</strong> · rule-based profile rubric
           </div>
         </div>
       </div>
@@ -339,7 +336,7 @@ export const StudentAnalytics: React.FC<Props> = ({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-center">
           <div className="p-4 bg-[#F7FBFB] dark:bg-[#0E171A] rounded-xl border border-[#E4ECEA] dark:border-[#1F333A]">
             <div className="text-2xl font-mono font-extrabold text-[#263238] dark:text-[#F1F5F9]">
-              {student.Coding_Activity?.problemsSolved || 0}
+              {recordedValue(student.Coding_Activity?.problemsSolved||0)?student.Coding_Activity?.problemsSolved:'Not recorded'}
             </div>
             <div className="text-[11px] text-[#687572] dark:text-[#94A3B8] mt-1">
               {student.Coding_Activity?.platform || 'LeetCode'} Problems
@@ -348,21 +345,21 @@ export const StudentAnalytics: React.FC<Props> = ({
 
           <div className="p-4 bg-[#F7FBFB] dark:bg-[#0E171A] rounded-xl border border-[#E4ECEA] dark:border-[#1F333A]">
             <div className="text-2xl font-mono font-extrabold text-[#2EA396] dark:text-[#58BDB2]">
-              {student.Projects?.length || 0}
+              {(student.Projects?.length||0)>0||student.isProfileCompleted===true?student.Projects?.length||0:'Not recorded'}
             </div>
             <div className="text-[11px] text-[#687572] dark:text-[#94A3B8] mt-1">Projects Deployed</div>
           </div>
 
           <div className="p-4 bg-[#F7FBFB] dark:bg-[#0E171A] rounded-xl border border-[#E4ECEA] dark:border-[#1F333A]">
             <div className="text-2xl font-mono font-extrabold text-[#8B5CF6]">
-              {student.Certifications?.length || 0}
+              {(student.Certifications?.length||0)>0||student.isProfileCompleted===true?student.Certifications?.length||0:'Not recorded'}
             </div>
             <div className="text-[11px] text-[#687572] dark:text-[#94A3B8] mt-1">Industry Certifications</div>
           </div>
 
           <div className="p-4 bg-[#F7FBFB] dark:bg-[#0E171A] rounded-xl border border-[#E4ECEA] dark:border-[#1F333A]">
             <div className="text-2xl font-mono font-extrabold text-[#EA580C]">
-              {student.Attendance_Percentage || 0}%
+              {recordedValue(student.Attendance_Percentage)?`${student.Attendance_Percentage}%`:'Not recorded'}
             </div>
             <div className="text-[11px] text-[#687572] dark:text-[#94A3B8] mt-1">Class Attendance</div>
           </div>
@@ -377,7 +374,7 @@ export const StudentAnalytics: React.FC<Props> = ({
             <span>Technical Competency Distribution</span>
           </h3>
           <span className="text-xs text-[#687572] dark:text-[#94A3B8]">
-            {skills.length} Total Competencies Registered
+            {skills.length>0||student.isProfileCompleted===true?`${skills.length} skills recorded`:'Not recorded'}
           </span>
         </div>
 
@@ -386,7 +383,7 @@ export const StudentAnalytics: React.FC<Props> = ({
           <div className="p-4 bg-[#F7FBFB] dark:bg-[#0E171A] rounded-xl border border-[#E4ECEA] dark:border-[#1F333A] space-y-2">
             <div className="flex justify-between items-center">
               <span className="font-bold text-[#263238] dark:text-[#F1F5F9]">Frontend & UI</span>
-              <span className="font-mono text-[#2EA396] dark:text-[#58BDB2] font-bold">{frontendSkills.length}</span>
+              <span className="font-mono text-[#2EA396] dark:text-[#58BDB2] font-bold">{frontendSkills.length||student.isProfileCompleted===true?frontendSkills.length:'Not recorded'}</span>
             </div>
             <div className="flex flex-wrap gap-1.5">
               {frontendSkills.length > 0 ? (
@@ -405,7 +402,7 @@ export const StudentAnalytics: React.FC<Props> = ({
           <div className="p-4 bg-[#F7FBFB] dark:bg-[#0E171A] rounded-xl border border-[#E4ECEA] dark:border-[#1F333A] space-y-2">
             <div className="flex justify-between items-center">
               <span className="font-bold text-[#263238] dark:text-[#F1F5F9]">Backend & Cloud</span>
-              <span className="font-mono text-[#8B5CF6] font-bold">{backendSkills.length}</span>
+              <span className="font-mono text-[#8B5CF6] font-bold">{backendSkills.length||student.isProfileCompleted===true?backendSkills.length:'Not recorded'}</span>
             </div>
             <div className="flex flex-wrap gap-1.5">
               {backendSkills.length > 0 ? (
@@ -424,7 +421,7 @@ export const StudentAnalytics: React.FC<Props> = ({
           <div className="p-4 bg-[#F7FBFB] dark:bg-[#0E171A] rounded-xl border border-[#E4ECEA] dark:border-[#1F333A] space-y-2">
             <div className="flex justify-between items-center">
               <span className="font-bold text-[#263238] dark:text-[#F1F5F9]">AI, Data & Core CS</span>
-              <span className="font-mono text-[#EA580C] font-bold">{aiSkills.length + otherSkills.length}</span>
+              <span className="font-mono text-[#EA580C] font-bold">{aiSkills.length+otherSkills.length||student.isProfileCompleted===true?aiSkills.length+otherSkills.length:'Not recorded'}</span>
             </div>
             <div className="flex flex-wrap gap-1.5">
               {[...aiSkills, ...otherSkills].length > 0 ? (
@@ -440,6 +437,8 @@ export const StudentAnalytics: React.FC<Props> = ({
           </div>
         </div>
       </div>
+      <CareerRecommendationsPanel student={student} />
     </div>
   );
 };
+

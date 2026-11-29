@@ -1,295 +1,138 @@
 import { User, UserRole } from '../types';
-import { studentService } from './studentService';
+import { apiClient } from './apiClient';
 
-const AUTH_USER_KEY = 'arya_ai_current_user_v6';
-const REGISTERED_USERS_KEY = 'arya_ai_registered_accounts_v6';
-
-export class AuthService {
+class AuthService {
   private currentUser: User | null = null;
+  private currentTenant: any = null;
   private listeners: ((user: User | null) => void)[] = [];
 
-  private readonly validRoles: UserRole[] = ['student', 'faculty', 'tnp', 'recruiter', 'admin'];
-
-  private withoutPassword(user: User): User {
-    const { password: _password, ...safeUser } = user;
-    return safeUser;
-  }
-
-  private createUserId(): string {
-    return `usr-${crypto.randomUUID()}`;
-  }
-
-  constructor() {
-    if (!import.meta.env?.VITE_AUTH_API_URL?.trim()) this.init();
-  }
-
-  private init() {
+  public async init(): Promise<void> {
     try {
-      const stored = localStorage.getItem(AUTH_USER_KEY);
-      if (stored) {
-        const parsed = JSON.parse(stored) as User;
-        const registered = this.getRegisteredUsers().find((user) =>
-          user.id === parsed?.id && user.email === parsed?.email && user.role === parsed?.role
-        );
-        this.currentUser = parsed?.isAuthenticated && registered
-          ? this.withoutPassword({ ...registered, isAuthenticated: true })
-          : null;
-        // Rewrite legacy session objects without their plaintext password field.
-        if (this.currentUser) localStorage.setItem(AUTH_USER_KEY, JSON.stringify(this.currentUser));
-        else localStorage.removeItem(AUTH_USER_KEY);
-      } else {
-        this.currentUser = null;
-      }
+      const res = await apiClient.me();
+      this.currentUser = res.user;
+      this.currentTenant = res.tenant;
     } catch {
       this.currentUser = null;
-    }
-  }
-
-  private saveUser(user: User | null) {
-    this.currentUser = user ? this.withoutPassword(user) : null;
-    try {
-      if (this.currentUser) {
-        localStorage.setItem(AUTH_USER_KEY, JSON.stringify(this.currentUser));
-      } else {
-        localStorage.removeItem(AUTH_USER_KEY);
-      }
-    } catch (e) {
-      console.error(e);
+      this.currentTenant = null;
     }
     this.notify();
   }
 
-  public getCurrentUser(): User | null {
-    return this.currentUser;
-  }
-
-  /** Keep a verified API user in memory only; the server owns the session cookie. */
-  public setServerUser(user: Omit<User, 'password' | 'isAuthenticated'> | null): void {
-    this.currentUser = user?.emailVerified ? { ...user, isAuthenticated: true } : null;
-    this.notify();
-  }
-
-  public isAuthenticated(): boolean {
-    return !!this.currentUser?.isAuthenticated;
-  }
-
+  public getCurrentUser(): User | null { return this.currentUser; }
+  public getCurrentTenant(): any { return this.currentTenant; }
+  public isAuthenticated(): boolean { return !!this.currentUser?.isAuthenticated; }
   public subscribe(callback: (user: User | null) => void): () => void {
     this.listeners.push(callback);
     callback(this.currentUser);
-    return () => {
-      this.listeners = this.listeners.filter((cb) => cb !== callback);
-    };
+    return () => { this.listeners = this.listeners.filter(cb => cb !== callback); };
+  }
+  private notify() { this.listeners.forEach(cb => cb(this.currentUser)); }
+
+  public async getRegisteredUsers(role?: UserRole): Promise<User[]> {
+    try { return await apiClient.users(role); } catch { return []; }
   }
 
-  private notify() {
-    this.listeners.forEach((cb) => cb(this.currentUser));
-  }
-
-  private getRegisteredUsers(): User[] {
+  /** Sign-in deliberately has NO college/college-code field. */
+  public async loginWithCredentials(email: string, pass: string, expectedRole?: UserRole): Promise<{success:boolean;user?:User;error?:string}> {
+    if (!email.trim()) return { success:false, error:'Please enter your registered email address.' };
+    if (!pass) return { success:false, error:'Please enter your password.' };
     try {
-      const stored = localStorage.getItem(REGISTERED_USERS_KEY);
-      return stored ? JSON.parse(stored) : [];
-    } catch {
-      return [];
+      const res = await apiClient.login({ email: email.trim().toLowerCase(), password: pass, ...(expectedRole ? { expectedRole } : {}) });
+      this.currentUser = res.user;
+      this.currentTenant = res.tenant;
+      this.notify();
+      return { success:true, user:res.user };
+    } catch (e:any) {
+      return { success:false, error:e.message || 'Authentication failed.' };
     }
   }
 
-  private saveRegisteredUser(user: User): boolean {
+  public async submitInstitutionRequest(data: {
+    collegeName: string;
+    name: string;
+    email: string;
+    password: string;
+    designation?: string;
+    department?: string;
+  }): Promise<{success:boolean;collegeCode?:string;tenant?:any;user?:User;error?:string}> {
     try {
-      const users = this.getRegisteredUsers();
-      const { isAuthenticated: _sessionFlag, ...accountRecord } = user;
-      const existingIdx = users.findIndex(
-        (u) => u.email.toLowerCase() === user.email.toLowerCase()
-      );
-      if (existingIdx >= 0) {
-        users[existingIdx] = accountRecord;
-      } else {
-        users.push(accountRecord);
-      }
-      localStorage.setItem(REGISTERED_USERS_KEY, JSON.stringify(users));
-      return true;
-    } catch (e) {
-      console.error(e);
-      return false;
+      const res = await apiClient.submitInstitutionRequest(data);
+      return { success:true, collegeCode:res.collegeCode, tenant:res.tenant, user:res.user };
+    } catch(e:any) {
+      return { success:false, error:e.message || 'Institution registration failed.' };
     }
   }
 
-  /**
-   * Prototype login: validates against browser-local registered account records.
-   * If the account has not been explicitly created/registered, returns an error.
-   * Does NOT auto-create any account!
-   */
-  public loginWithCredentials(
-    email: string,
-    pass: string,
-    role: UserRole
-  ): { success: boolean; user?: User; error?: string } {
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail) {
-      return { success: false, error: 'Please enter your registered email address.' };
+  /** Student/faculty registration requires the institution's College Code. */
+  public async registerUser(userData: Partial<User> & {
+    password?:string;
+    collegeName?:string;
+    collegeCode?:string;
+    tenantId?:string;
+    initialCgpa?:number;
+    initialLeetcode?:number;
+    initialCodechef?:number;
+    initialAptitude?:number;
+    initialCommunication?:number;
+    initialBacklogs?:number;
+    initialTargetRole?:string;
+  }): Promise<{success:boolean;user?:User;error?:string}> {
+    const role = userData.role || 'student';
+    if (!['student','faculty'].includes(role)) return {success:false,error:'Only Student and Faculty accounts can be self-registered.'};
+    if (!userData.email?.trim()) return {success:false,error:'Email address is required.'};
+    if (!userData.name?.trim()) return {success:false,error:'Full name is required.'};
+    if (!userData.password || userData.password.length < 8) return {success:false,error:'Password must be at least 8 characters.'};
+    if (!userData.collegeName?.trim()) return {success:false,error:'College Name is required.'};
+    if (!userData.collegeCode?.trim()) return {success:false,error:'College Code is required.'};
+    try {
+      const res = await apiClient.register({
+        ...userData,
+        role,
+        email:userData.email.trim().toLowerCase(),
+        name:userData.name.trim(),
+        collegeName:userData.collegeName.trim(),
+        collegeCode:userData.collegeCode.trim().toUpperCase()
+      });
+      this.currentUser=res.user;
+      this.currentTenant=res.tenant;
+      this.notify();
+      return {success:true,user:res.user};
+    } catch (e:any) {
+      return {success:false,error:e.message || 'Registration failed.'};
     }
-    if (!pass) {
-      return { success: false, error: 'Please enter your password.' };
-    }
-
-    const registered = this.getRegisteredUsers();
-    const found = registered.find((u) => u.email.toLowerCase() === cleanEmail && u.role === role);
-
-    if (!found) {
-      return {
-        success: false,
-        error: `No registered ${role.toUpperCase()} account found with email "${cleanEmail}". Please check your email or click "Register here" below to create an account first.`
-      };
-    }
-
-    // Registered accounts must have a matching password; missing credentials never bypass login.
-    if (!found.password || found.password !== pass) {
-      return {
-        success: false,
-        error: 'Incorrect password for this account. Please re-enter your password.'
-      };
-    }
-
-    const authenticatedUser = this.withoutPassword({ ...found, isAuthenticated: true });
-    this.saveUser(authenticatedUser);
-    return { success: true, user: authenticatedUser };
   }
 
-  /**
-   * Register a new user in browser-local prototype storage.
-   */
-  public registerUser(
-    userData: Partial<User> & {
-      password?: string;
-      initialCgpa?: number;
-      initialLeetcode?: number;
-      initialCodechef?: number;
-      initialAptitude?: number;
-      initialCommunication?: number;
-      initialBacklogs?: number;
-      initialTargetRole?: string;
+  public async registerRecruiter(data: {
+    name: string; email: string; password: string; phone: string; organization: string;
+    designation: string; industry: string; companyWebsite?: string; collegeCode: string;
+  }): Promise<{success:boolean;user?:User;error?:string}> {
+    try {
+      const res = await apiClient.registerRecruiter({ ...data, email: data.email.trim().toLowerCase(), collegeCode: data.collegeCode.trim().toUpperCase() });
+      return { success: true, user: res.user };
+    } catch (e: any) {
+      return { success: false, error: e.message || 'Recruiter registration failed.' };
     }
-  ): { success: boolean; user?: User; error?: string } {
-    const role = userData.role;
-    if (!role || !this.validRoles.includes(role)) {
-      return { success: false, error: 'Select a valid account role.' };
-    }
-    const cleanEmail = (userData.email || '').trim().toLowerCase();
-    const cleanName = (userData.name || '').trim();
-
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      return { success: false, error: 'Enter a valid email address.' };
-    }
-    if (!cleanName) {
-      return { success: false, error: 'Full name is required.' };
-    }
-    if (!userData.password || userData.password.length < 4) {
-      return { success: false, error: 'Password must be at least 4 characters.' };
-    }
-
-    // Check if account already exists
-    const existing = this.getRegisteredUsers();
-    const duplicate = existing.find((u) => u.email.toLowerCase() === cleanEmail);
-    if (duplicate) {
-      return {
-        success: false,
-        error: 'An account with this email already exists.'
-      };
-    }
-
-    const studentId =
-      role === 'student'
-        ? (userData.studentId?.trim() || `STU-${this.createUserId().replace(/[^a-z0-9]/gi, '').slice(-8)}`).toUpperCase()
-        : undefined;
-
-    const designationByRole: Record<UserRole, string> = {
-      student: 'Undergraduate Student',
-      faculty: 'Faculty Mentor',
-      tnp: 'Training & Placement Officer',
-      recruiter: 'Talent Acquisition Partner',
-      admin: 'Academic Administrator / HOD'
-    };
-
-    const newUser: User = {
-      id: this.createUserId(),
-      name: cleanName,
-      email: cleanEmail,
-      role,
-      password: userData.password,
-      studentId,
-      department: userData.department || 'Computer Science and Engineering',
-      designation: userData.designation || designationByRole[role],
-      organization: userData.organization,
-      isAuthenticated: true
-    };
-
-    if (role === 'student' && studentId) {
-      // Create empty student record with clean ZERO defaults
-      const raw = studentService.createRawStudent(
-        studentId,
-        newUser.name,
-        newUser.email,
-        newUser.department
-      );
-
-      // If user supplied initial values during registration, populate them cleanly
-      const hasInitialInputs =
-        userData.initialCgpa !== undefined ||
-        userData.initialLeetcode !== undefined ||
-        userData.initialCodechef !== undefined ||
-        userData.initialAptitude !== undefined ||
-        userData.initialCommunication !== undefined ||
-        userData.initialBacklogs !== undefined ||
-        userData.initialTargetRole;
-
-      if (hasInitialInputs) {
-        const lc = userData.initialLeetcode ?? 0;
-        const cc = userData.initialCodechef ?? 0;
-        studentService.updateStudent({
-          ...raw,
-          CGPA: userData.initialCgpa ?? 0,
-          Backlogs: userData.initialBacklogs ?? 0,
-          Aptitude_Score: userData.initialAptitude ?? 0,
-          Communication_Score: userData.initialCommunication ?? 0,
-          Target_Role: userData.initialTargetRole || raw.Target_Role || '',
-          Coding_Activity: {
-            ...raw.Coding_Activity,
-            leetcodeSolved: lc,
-            codechefSolved: cc,
-            problemsSolved: lc + cc
-          }
-        });
-      }
-    }
-
-    if (!this.saveRegisteredUser(newUser)) {
-      return { success: false, error: 'Unable to save this account in browser storage. Please try again.' };
-    }
-    const safeUser = this.withoutPassword(newUser);
-    this.saveUser(safeUser);
-    return { success: true, user: safeUser };
   }
 
-  public logout(): void {
-    this.saveUser(null);
+  public async logout(): Promise<void> {
+    try { await apiClient.logout(); }
+    finally {
+      this.currentUser=null;
+      this.currentTenant=null;
+      this.notify();
+    }
   }
 
-  public canAccessRole(targetRole: UserRole): { allowed: boolean; reason?: string } {
-    if (!this.currentUser || !this.currentUser.isAuthenticated) {
-      return {
-        allowed: false,
-        reason: `Authentication required. Please sign in with a registered ${targetRole.toUpperCase()} account.`
-      };
-    }
+  public clearAllSessionData(): void {
+    this.currentUser=null;
+    this.currentTenant=null;
+    this.notify();
+  }
 
-    if (this.currentUser.role !== targetRole) {
-      return {
-        allowed: false,
-        reason: `Access restricted. You are currently signed in as "${this.currentUser.role.toUpperCase()}" (${this.currentUser.name}). This page requires the ${targetRole.toUpperCase()} role.`
-      };
-    }
-
-    return { allowed: true };
+  public canAccessRole(targetRole: UserRole): {allowed:boolean;reason?:string} {
+    if (!this.currentUser?.isAuthenticated) return {allowed:false,reason:`Authentication required. Please sign in with your verified ${targetRole.toUpperCase()} account.`};
+    if (this.currentUser.role !== targetRole) return {allowed:false,reason:`Access restricted. You are currently authenticated as "${this.currentUser.role.toUpperCase()}" (${this.currentUser.name}). This page requires a verified ${targetRole.toUpperCase()} account.`};
+    return {allowed:true};
   }
 }
 

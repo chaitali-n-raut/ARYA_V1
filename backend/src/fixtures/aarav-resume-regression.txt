@@ -1,0 +1,68 @@
+AARAV PATIL
+AI & DATA ANALYTICS | MACHINE LEARNING | PYTHON
+
+Pune, Maharashtra
+Email: aarav.student@example.com
+
+PROFILE
+
+Final-year Computer Engineering student (2027) with a strong academic record and hands-on academic project experience in Python, data analysis, machine learning and dashboard development.
+
+EDUCATION
+
+B.Tech, Computer Engineering
+Sahyadri Institute of Technology
+
+TECHNICAL SKILLS
+
+Programming: Python, Java, SQL
+Data: Pandas, NumPy, Excel, data cleaning, EDA
+AI / ML: Scikit-learn, supervised learning, classification, model evaluation, feature engineering
+Visualization: Power BI, Matplotlib, Seaborn
+Web / Tools: React, Git, Jupyter Notebook, MySQL
+
+SELECTED PROJECTS
+
+Student Placement Readiness Analytics Dashboard
+
+2023 â€“ 2027
+CGPA: 9.1 / 10
+
+- Built an academic project concept to explore student performance and placement-readiness indicators using Python, Pandas and Power BI.
+- Prepared structured data, compared academic and skill metrics, and designed dashboard views for identifying skill gaps and cohort trends.
+
+Machine Learning-Based Student Performance Analysis
+
+- Developed and evaluated classification models using Scikit-learn on a sample academic dataset.
+
+Retail Sales Exploratory Data Analysis
+
+- Analyzed a sample retail dataset with Python, Pandas and SQL.
+
+INTERNSHIP EXPERIENCE
+
+Data Analytics Intern (Academic Demo Experience) | 2-month internship | 2026
+
+- Supported data preparation, spreadsheet validation and exploratory analysis for sample business datasets.
+- Created basic SQL queries and visual summaries; documented observations for review by the project mentor.
+
+Python Development Intern (Academic Demo Experience) | 1-month internship | 2025
+
+- Practiced Python scripting, data handling and debugging in small team assignments.
+- Used Git for version control and prepared short technical documentation.
+
+CERTIFICATIONS & DEVELOPMENT
+
+Python for Data Science
+SQL Fundamentals
+Machine Learning Foundations
+Power BI Data Visualization
+
+ADDITIONAL INFORMATION
+
+Coding practice: 250 problems solved
+Contest rating: 1,780
+Communication: 85 / 100
+Attendance: 92%
+Backlogs: 0
+Core strengths: Analytical thinking, problem solving, teamwork, presentation and continuous learning.

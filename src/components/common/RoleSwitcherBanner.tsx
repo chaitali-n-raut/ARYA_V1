@@ -1,12 +1,13 @@
 import React from 'react';
 import { User, UserRole } from '../../types';
+import { authService } from '../../services/authService';
+import { studentService } from '../../services/studentService';
 import { useTheme } from '../../context/ThemeContext';
 import {
   GraduationCap,
   Users,
   Briefcase,
   Building2,
-  ShieldCheck,
   RotateCcw,
   Lock,
   LogOut,
@@ -36,7 +37,6 @@ export const RoleSwitcherBanner: React.FC<Props> = ({
     { role: 'faculty', label: 'Faculty / Mentor', icon: <Users className="w-3.5 h-3.5" />, desc: 'Mentor Roster & Upload' },
     { role: 'tnp', label: 'T&P Officer', icon: <Building2 className="w-3.5 h-3.5" />, desc: 'Campus Placement Drives' },
     { role: 'recruiter', label: 'Recruiter', icon: <Briefcase className="w-3.5 h-3.5" />, desc: '2-Stage Candidate Matching' },
-    { role: 'admin', label: 'Admin / HOD', icon: <ShieldCheck className="w-3.5 h-3.5" />, desc: 'Institutional Analytics' },
   ];
 
   const handleRoleClick = (role: UserRole) => {
@@ -53,7 +53,9 @@ export const RoleSwitcherBanner: React.FC<Props> = ({
   };
 
   const handleClearSession = () => {
-    onLogout();
+    authService.clearAllSessionData();
+    studentService.resetToDefault();
+    window.location.reload();
   };
 
   const isDark = theme === 'dark';
@@ -82,7 +84,7 @@ export const RoleSwitcherBanner: React.FC<Props> = ({
             <div className="flex items-center gap-1.5 text-[#687572] dark:text-[#94A3B8]">
               <Lock className="w-3 h-3 text-amber-500" />
               <span className="text-[11px] font-medium">
-                Campus Gateway · Sign in or register to access role workspaces
+                Campus Gateway · Sign in or register to access verified role workspaces
               </span>
             </div>
           )}
@@ -108,7 +110,7 @@ export const RoleSwitcherBanner: React.FC<Props> = ({
                 title={
                   currentUser?.isAuthenticated && currentUser.role === r.role
                     ? `Open your ${r.label} portal`
-                    : `Sign in to your registered ${r.label} account`
+                    : `Sign in to verified ${r.label} portal`
                 }
               >
                 {r.icon}
@@ -162,7 +164,7 @@ export const RoleSwitcherBanner: React.FC<Props> = ({
 
           <button
             onClick={handleClearSession}
-            title="Clear the current login session and reload; saved application data is retained"
+            title="Reset active browser storage session"
             className="flex items-center gap-1 px-1.5 py-1 rounded-lg transition-colors text-xs cursor-pointer text-[#687572] dark:text-[#94A3B8] hover:text-amber-600 dark:hover:text-amber-400 hover:bg-neutral-100 dark:hover:bg-[#1B2B30]"
           >
             <RotateCcw className="w-3 h-3" />

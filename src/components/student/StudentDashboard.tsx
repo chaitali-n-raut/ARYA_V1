@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { StudentRecord } from '../../types';
-import { hasStudentRecordData, readinessService } from '../../services/readinessService';
+import { getProfileCompletion, readinessService } from '../../services/readinessService';
 import { placementService } from '../../services/placementService';
+import { useDataVersion } from '../../services/dataEvents';
 import { StudentResumeUploadModal } from './StudentResumeUploadModal';
+import { CareerRecommendationsPreview } from './StudentCareerPaths';
 import {
   TrendingUp,
   Target,
-  Compass,
   Milestone,
   Briefcase,
   AlertTriangle,
@@ -22,34 +23,31 @@ import {
 
 interface Props {
   student: StudentRecord;
+  welcomeName: string;
   onNavigateTab: (tab: string) => void;
   onUpdateStudent?: (updated: StudentRecord) => void;
 }
 
-export const StudentDashboard: React.FC<Props> = ({ student, onNavigateTab, onUpdateStudent }) => {
+export const StudentDashboard: React.FC<Props> = ({ student, welcomeName, onNavigateTab, onUpdateStudent }) => {
   const [resumeModalOpen, setResumeModalOpen] = useState(false);
 
   const readiness = readinessService.evaluateStudentReadiness(student);
-  const careerPaths = readinessService.getCareerPathRecommendations(student);
   const gaps = readinessService.getSkillGaps(student);
-  const drives = placementService.getAllDrives().slice(0, 3);
+  useDataVersion(); // re-render when drives/applications change in the shared database
+  const myApplications = placementService.getApplicationsByStudent(student.Student_ID);
+  const drives = placementService
+    .getDrivesForStudent(student)
+    .filter((r) => r.eligible)
+    .map((r) => r.drive)
+    .slice(0, 3);
   const roadmap = readinessService.getPersonalizedRoadmap(student);
 
   // Check if profile is raw/incomplete
-  const isProfileRaw = !hasStudentRecordData(student);
+  const isProfileRaw =
+    !student.isProfileCompleted && ((student.CGPA||0) === 0 || (student.Technical_Skills?.length||0) === 0);
 
   // Profile completion calculation
-  let completedFields = 0;
-  const totalFields = 8;
-  if (student.CGPA > 0) completedFields++;
-  if (student.Technical_Skills?.length >= 3) completedFields++;
-  if (student.Projects?.length >= 1) completedFields++;
-  if (student.Certifications?.length >= 1) completedFields++;
-  if ((student.Coding_Activity?.leetcodeSolved || 0) + (student.Coding_Activity?.codechefSolved || 0) > 0) completedFields++;
-  if (student.Internships?.length >= 1) completedFields++;
-  if (student.Communication_Score > 0) completedFields++;
-  if (student.Target_Role) completedFields++;
-  const completionPercentage = Math.round((completedFields / totalFields) * 100);
+  const completionPercentage = getProfileCompletion(student).percentage;
 
   const handleResumeComplete = (updated: StudentRecord) => {
     if (onUpdateStudent) {
@@ -64,7 +62,7 @@ export const StudentDashboard: React.FC<Props> = ({ student, onNavigateTab, onUp
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <h1 className="text-xl font-bold text-[#263238] dark:text-[#F1F5F9]">
-              Welcome, {student.Full_Name}!
+              Welcome, {(welcomeName || student.Full_Name).trim()}!
             </h1>
             <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-[#EAF7F8] dark:bg-[#153430] text-[#2EA396] dark:text-[#58BDB2] font-semibold border border-[#58BDB2]/20 dark:border-[#27665E]">
               {student.Student_ID}
@@ -75,12 +73,12 @@ export const StudentDashboard: React.FC<Props> = ({ student, onNavigateTab, onUp
               </span>
             ) : (
               <span className="text-[10px] font-bold uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-400 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800/60">
-                Profile Verified
+              Profile Saved
               </span>
             )}
           </div>
           <p className="text-xs text-[#687572] dark:text-[#94A3B8]">
-            {student.Department} · {student.Branch} · Semester {student.Year * 2}
+            {student.Department||'Department not recorded'} · {student.Branch||'Branch not recorded'} · {student.Current_Semester?`Semester ${student.Current_Semester}`:'Current semester not recorded'}
           </p>
         </div>
 
@@ -138,10 +136,10 @@ export const StudentDashboard: React.FC<Props> = ({ student, onNavigateTab, onUp
                 <span>Raw Profile Detected · Step 1 of 2</span>
               </div>
               <h2 className="text-xl md:text-2xl font-extrabold text-[#263238] dark:text-[#F1F5F9]">
-                Upload Your Resume to Auto-Fill & Unlock Placement Readiness
+                Upload Your Resume to Review Profile Suggestions
               </h2>
               <p className="text-xs sm:text-sm text-[#687572] dark:text-[#94A3B8] max-w-2xl leading-relaxed">
-                Your profile is currently raw. ARYA AI extracts your verified technical skills, project repositories, certifications, and academic performance from your resume to calculate your explainable readiness score and recommend placement drives.
+                Upload a text-based resume to extract explicitly stated details locally. Review and choose every profile update; extracted details are not verified, and missing values stay unchanged.
               </p>
             </div>
 
@@ -158,7 +156,7 @@ export const StudentDashboard: React.FC<Props> = ({ student, onNavigateTab, onUp
               className="px-5 py-3 bg-[#58BDB2] hover:bg-[#48a99f] text-white rounded-xl text-xs font-semibold shadow-xs transition-colors flex items-center gap-2 cursor-pointer"
             >
               <Upload className="w-4 h-4" />
-              <span>Upload Resume & Extract Attributes</span>
+              <span>Upload Resume & Review Details</span>
               <ArrowRight className="w-4 h-4" />
             </button>
 
@@ -178,7 +176,7 @@ export const StudentDashboard: React.FC<Props> = ({ student, onNavigateTab, onUp
         <div className="lg:col-span-5 bg-gradient-to-br from-[#EAF7F8] via-white to-[#DDF5F0]/30 dark:bg-gradient-to-br dark:from-[#133330] dark:via-[#142024] dark:to-[#0F1D21] p-6 rounded-2xl border border-[#58BDB2]/30 dark:border-[#27665E] shadow-xs space-y-5 transition-colors">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-[#2EA396] dark:text-[#58BDB2] uppercase tracking-wider">
-              Placement Readiness AI
+              Placement Readiness
             </span>
             <span className="text-[10px] bg-white dark:bg-[#0D1518] px-2 py-0.5 rounded-full border border-[#58BDB2]/30 dark:border-[#27665E] text-[#687572] dark:text-[#94A3B8]">
               {isProfileRaw ? 'Awaiting Profile' : 'Verified Profile'}
@@ -192,7 +190,7 @@ export const StudentDashboard: React.FC<Props> = ({ student, onNavigateTab, onUp
               </div>
               <div className="text-base font-bold text-[#263238] dark:text-[#F1F5F9]">Readiness Engine Locked</div>
               <p className="text-xs text-[#687572] dark:text-[#94A3B8] max-w-xs mx-auto">
-                Upload your resume or add your skills in the profile tab to calculate your readiness score and explainability factors.
+                Upload your resume or add your skills in the profile tab to get a personalized readiness assessment.
               </p>
               <button
                 onClick={() => setResumeModalOpen(true)}
@@ -210,7 +208,6 @@ export const StudentDashboard: React.FC<Props> = ({ student, onNavigateTab, onUp
                 </div>
                 <div>
                   <div className="text-sm font-bold text-[#2EA396] dark:text-[#58BDB2]">{readiness.tier}</div>
-                  <div className="text-xs text-[#687572] dark:text-[#94A3B8]">Rule-based estimate from recorded data</div>
                 </div>
               </div>
 
@@ -240,7 +237,7 @@ export const StudentDashboard: React.FC<Props> = ({ student, onNavigateTab, onUp
                 onClick={() => onNavigateTab('readiness')}
                 className="w-full py-2.5 px-4 bg-[#58BDB2] text-white rounded-xl text-xs font-semibold hover:bg-[#48a99f] transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
               >
-                <span>Explore Readiness Factors</span>
+                <span>View Full Readiness Details</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </>
@@ -294,9 +291,6 @@ export const StudentDashboard: React.FC<Props> = ({ student, onNavigateTab, onUp
                     <div className="text-xs font-bold text-[#263238] dark:text-[#F1F5F9]">{factor.name}</div>
                     <div className="text-xs text-[#687572] dark:text-[#94A3B8]">{factor.actionableAdvice}</div>
                   </div>
-                  <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/50 px-2 py-0.5 rounded border border-amber-200 dark:border-amber-800/60 shrink-0">
-                    Needs improvement
-                  </span>
                 </div>
               ))}
 
@@ -337,9 +331,7 @@ export const StudentDashboard: React.FC<Props> = ({ student, onNavigateTab, onUp
           </div>
 
           <div className="space-y-2">
-            {gaps.length === 0 ? (
-              <p className="text-xs text-[#687572] dark:text-[#94A3B8]">Add technical skills to your profile to compare it with a role reference.</p>
-            ) : gaps.slice(0, 3).map((item, idx) => (
+            {gaps.slice(0, 3).map((item, idx) => (
               <div key={idx} className="p-2.5 rounded-xl bg-[#F7FBFB] dark:bg-[#0D1518] border border-[#E4ECEA] dark:border-[#1F333A] text-xs space-y-1">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-[#263238] dark:text-[#F1F5F9]">{item.skill}</span>
@@ -353,39 +345,7 @@ export const StudentDashboard: React.FC<Props> = ({ student, onNavigateTab, onUp
           </div>
         </div>
 
-        {/* Box 2: Recommended Career Paths */}
-        <div className="bg-white dark:bg-[#142024] p-5 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs space-y-4 transition-colors">
-          <div className="flex items-center justify-between">
-            <h4 className="text-xs font-bold text-[#263238] dark:text-[#F1F5F9] flex items-center gap-1.5">
-              <Compass className="w-3.5 h-3.5 text-[#8B5CF6]" />
-              <span>Recommended Paths</span>
-            </h4>
-            <button
-              onClick={() => onNavigateTab('careerpaths')}
-              className="text-[11px] text-[#58BDB2] font-semibold hover:underline cursor-pointer"
-            >
-              View All
-            </button>
-          </div>
-
-          <div className="space-y-2.5">
-            {careerPaths.length === 0 ? (
-              <p className="text-xs text-[#687572] dark:text-[#94A3B8]">Add recorded technical skills to see rule-based role alignment.</p>
-            ) : careerPaths.slice(0, 3).map((path) => (
-              <div key={path.id} className="p-2.5 rounded-xl bg-[#F7FBFB] dark:bg-[#0D1518] border border-[#E4ECEA] dark:border-[#1F333A] text-xs space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[#263238] dark:text-[#F1F5F9] truncate">{path.title}</span>
-                  <span className="font-mono font-bold text-[#2EA396] dark:text-[#58BDB2] text-[11px] shrink-0">
-                    {path.matchScore}% Match
-                  </span>
-                </div>
-                <div className="text-[11px] text-[#687572] dark:text-[#94A3B8]">
-                  Role alignment: <span className="font-medium text-[#263238] dark:text-[#F1F5F9]">{path.matchScore}% by listed skills</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
+        <CareerRecommendationsPreview student={student} onNavigateTab={onNavigateTab} />
 
         {/* Box 3: Upcoming Placement Drives */}
         <div className="bg-white dark:bg-[#142024] p-5 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs space-y-4 transition-colors">
@@ -405,7 +365,7 @@ export const StudentDashboard: React.FC<Props> = ({ student, onNavigateTab, onUp
           <div className="space-y-2.5">
             {drives.length === 0 ? (
               <div className="py-4 text-center text-[#687572] dark:text-[#94A3B8] text-xs">
-                No active placement drives scheduled yet. Check announcements for updates.
+                No eligible placement drives available right now. New drives published by the T&P Officer appear here automatically.
               </div>
             ) : (
               drives.map((d) => (
@@ -423,6 +383,12 @@ export const StudentDashboard: React.FC<Props> = ({ student, onNavigateTab, onUp
                 </div>
               ))
             )}
+          </div>
+          <div className="pt-2 border-t border-[#E4ECEA] dark:border-[#1F333A] text-[11px] text-[#687572] dark:text-[#94A3B8] flex items-center justify-between">
+            <span>
+              Applications submitted: <strong className="text-[#263238] dark:text-[#F1F5F9]">{myApplications.length}</strong>
+            </span>
+            {myApplications.length > 0 && <span>Latest: {myApplications[0].companyName} · {myApplications[0].status}</span>}
           </div>
         </div>
       </div>

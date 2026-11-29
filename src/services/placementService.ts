@@ -1,365 +1,54 @@
-import { PlacementDrive, JobApplication, StudentRecord, NotificationItem } from '../types';
-import { readinessService } from './readinessService';
+import { PlacementDrive, JobApplication, StudentRecord, StudentResume, NotificationItem, ApplicationStatus, User, UserRole } from '../types';
+import { studentService } from './studentService';
+import { emitDataChange } from './dataEvents';
+import { apiClient } from './apiClient';
+import { getStudentResumes } from './resumeLibrary';
+import { checkDriveEligibility, sameBranch } from './branch';
 
-const DRIVES_STORAGE_KEY = 'arya_ai_placement_drives_v2';
-const APPLICATIONS_STORAGE_KEY = 'arya_ai_applications_v2';
-const NOTIFICATIONS_STORAGE_KEY = 'arya_ai_notifications_v2';
-
-export const INITIAL_DRIVES: PlacementDrive[] = [];
-
-
-export const INITIAL_APPLICATIONS: JobApplication[] = [];
-
-export const INITIAL_NOTIFICATIONS: NotificationItem[] = [
-  {
-    id: 'notif-welcome',
-    title: 'Welcome to ARYA AI Placement & Career Engine',
-    message: 'Complete your profile or upload your resume to generate your real-time placement readiness score and explore matching campus drives.',
-    timestamp: 'Just now',
-    type: 'agentic',
-    read: false
-  }
-];
+type Actor=Pick<User,'id'|'name'|'email'|'role'>;
+export type ActionResult={success:boolean;message:string};
+export interface PlacementStats{totalStudents:number;totalDrives:number;publishedDrives:number;activeDrives:number;totalApplications:number;shortlisted:number;selected:number;byStatus:Record<ApplicationStatus,number>;byCompany:{company:string;applications:number;selected:number}[]}
+const MANAGERS:UserRole[]=['tnp'];
 
 class PlacementService {
-  private getDrives(): PlacementDrive[] {
-    try {
-      const data = localStorage.getItem(DRIVES_STORAGE_KEY);
-      if (!data) {
-        localStorage.setItem(DRIVES_STORAGE_KEY, JSON.stringify(INITIAL_DRIVES));
-        return INITIAL_DRIVES;
-      }
-      return JSON.parse(data);
-    } catch {
-      return INITIAL_DRIVES;
-    }
+  private drives:PlacementDrive[]=[];
+  private applications:JobApplication[]=[];
+  private notifications:NotificationItem[]=[];
+  public async load():Promise<void>{try{[this.drives,this.applications,this.notifications]=await Promise.all([apiClient.drives(),apiClient.applications(),apiClient.notifications()]);emitDataChange();}catch{this.drives=[];this.applications=[];this.notifications=[];}}
+  private canManage(actor?:Actor){return !!actor&&MANAGERS.includes(actor.role);}
+  private denied():ActionResult{return{success:false,message:'Permission denied: only the T&P Officer or Admin can manage placement data.'};}
+  public clear(){this.drives=[];this.applications=[];this.notifications=[];emitDataChange();}
+  public getAllDrives(){return this.drives;}
+  public getPublishedDrives(){return this.drives.filter(d=>d.published&&(d.status||'Active')!=='Closed');}
+  public getDriveById(id:string){return this.drives.find(d=>d.id===id)||null;}
+  public async createDrive(drive:Omit<PlacementDrive,'id'>,actor?:Actor):Promise<PlacementDrive|null>{if(!this.canManage(actor))return null;const saved=await apiClient.createDrive(drive);this.drives.unshift(saved);emitDataChange();return saved;}
+  public async updateDrive(id:string,patch:Partial<PlacementDrive>,actor?:Actor):Promise<boolean>{if(!this.canManage(actor)||!this.getDriveById(id))return false;const saved=await apiClient.updateDrive(id,patch);const i=this.drives.findIndex(x=>x.id===id);if(i>=0)this.drives[i]=saved;emitDataChange();return true;}
+  public setPublished(id:string,published:boolean,actor?:Actor){return this.updateDrive(id,{published},actor);}
+  public async deleteDrive(id:string,actor?:Actor):Promise<boolean>{if(!this.canManage(actor)||!this.getDriveById(id))return false;await apiClient.deleteDrive(id);this.drives=this.drives.filter(d=>d.id!==id);this.applications=this.applications.filter(a=>a.driveId!==id);emitDataChange();return true;}
+  public clearAll(){this.drives=[];this.applications=[];this.notifications=[];emitDataChange();}
+  public checkEligibility(student:StudentRecord,drive:PlacementDrive){return checkDriveEligibility(student,drive);}
+  public isDeadlinePassed(drive:PlacementDrive){return !!drive.applicationDeadline&&drive.applicationDeadline<new Date().toISOString().slice(0,10);}
+  public isRegistrationNotOpen(drive:PlacementDrive){return !!drive.registrationStart&&drive.registrationStart>new Date().toISOString().slice(0,10);}
+  public getDrivesForStudent(student:StudentRecord){return this.drives.filter(d=>d.published).map(d=>({drive:d,...(d.studentEligibility||this.checkEligibility(student,d))}));}
+  public getAllApplications(){return this.applications;}
+  public getApplicationsForDrive(id:string){return this.applications.filter(a=>a.driveId===id);}
+  public getApplicationsByStudent(id:string){return this.applications.filter(a=>a.studentId.toUpperCase()===id.trim().toUpperCase());}
+  public getApplicationsForMentor(mentor:Pick<User,'name'|'email'>){const ids=new Set(studentService.getStudentsForMentor(mentor).map(s=>s.Student_ID.toUpperCase()));return this.applications.filter(a=>ids.has(a.studentId.toUpperCase()));}
+  public async applyToDrive(student:StudentRecord,drive:PlacementDrive,resume:StudentResume|undefined,registrationAnswers:Record<string,unknown>):Promise<ActionResult>{const live=this.getDriveById(drive.id);if(!live||!live.published||(live.status||'Active')==='Closed')return{success:false,message:'This drive is no longer open for applications.'};if(this.isRegistrationNotOpen(live))return{success:false,message:`Registration opens on ${live.registrationStart}.`};if(this.isDeadlinePassed(live))return{success:false,message:`The application deadline (${live.applicationDeadline}) has passed.`};if(this.applications.some(a=>a.studentId.toUpperCase()===student.Student_ID.toUpperCase()&&a.driveId===live.id))return{success:false,message:'You have already applied to this drive.'};const elig=live.studentEligibility||this.checkEligibility(student,live);if(!elig.eligible)return{success:false,message:`Eligibility criteria not met: ${elig.reasons.join('; ')}`};const requiresResume=live.requireResume!==false;if(requiresResume&&!resume)return{success:false,message:'Select a resume from your ARYA resume library.'};if(resume&&!getStudentResumes(student).some(item=>item.resumeId===resume.resumeId))return{success:false,message:'Selected resume is not in your resume library.'};try{const saved=await apiClient.apply(live.id,resume?.resumeId,registrationAnswers);this.applications=this.applications.filter(a=>!(a.studentId===saved.studentId&&a.driveId===saved.driveId));this.applications.unshift(saved);emitDataChange();return{success:true,message:`Successfully registered for ${live.companyName} — ${live.role}.`};}catch(error){return{success:false,message:error instanceof Error?error.message:'Could not submit registration.'};}}
+  public async updateApplicationStatus(id:string,status:ApplicationStatus,notes:string|undefined,actor?:Actor):Promise<boolean>{if(!this.canManage(actor))return false;const a=this.applications.find(x=>x.id===id);if(!a)return false;const saved=await apiClient.updateApplication(id,{status,stageNotes:notes||a.stageNotes});const i=this.applications.findIndex(x=>x.id===id);if(i>=0)this.applications[i]=saved;emitDataChange();return true;}
+  public deleteApplicationsForStudents(ids:string[]){const set=new Set(ids.map(i=>i.toUpperCase()));const before=this.applications.length;this.applications=this.applications.filter(a=>!set.has(a.studentId.toUpperCase()));emitDataChange();return before-this.applications.length;}
+  public getStats(students:StudentRecord[],applications:JobApplication[]=this.applications):PlacementStats{const byStatus:Record<ApplicationStatus,number>={Applied:0,'Under Review':0,Shortlisted:0,Interview:0,Selected:0,Rejected:0,Waitlisted:0};const companies=new Map<string,{applications:number;selected:number}>();applications.forEach(a=>{if(byStatus[a.status]!==undefined)byStatus[a.status]++;const c=companies.get(a.companyName)||{applications:0,selected:0};c.applications++;if(a.status==='Selected')c.selected++;companies.set(a.companyName,c);});return{totalStudents:students.length,totalDrives:this.drives.length,publishedDrives:this.drives.filter(d=>d.published).length,activeDrives:this.drives.filter(d=>d.published&&(d.status||'Active')==='Active').length,totalApplications:applications.length,shortlisted:byStatus.Shortlisted+byStatus.Interview+byStatus.Selected,selected:byStatus.Selected,byStatus,byCompany:Array.from(companies.entries()).map(([company,v])=>({company,...v})).sort((a,b)=>b.applications-a.applications)};}
+  public async broadcastAnnouncement(title:string,message:string,type:NotificationItem['type']='drive',studentId?:string):Promise<NotificationItem>{const saved=await apiClient.createNotification({title,message,type,studentId,read:false});this.notifications.unshift(saved);emitDataChange();return saved;}
+  public getNotificationsForStudent(id:string){const key=id.toUpperCase();return this.notifications.filter(n=>!n.studentId||n.studentId.toUpperCase()===key);}
+  public markNotificationAsRead(id:string){const n=this.notifications.find(x=>x.id===id);if(n){n.read=true;emitDataChange();void apiClient.markNotification(id,true).then(saved=>{const i=this.notifications.findIndex(x=>x.id===id);if(i>=0)this.notifications[i]=saved;emitDataChange();}).catch(()=>{});}}
+  /** CSV of the students eligible for a drive (pass includeIneligible to append the others with their reasons). */
+  public exportEligibleStudentsCsv(students:StudentRecord[],drive:PlacementDrive,includeIneligible=false){
+    const cell=(v:unknown)=>{let t=String(v??'');if(/^[=+\-@\t\r]/.test(t))t=`'${t}`;return `"${t.replace(/"/g,'""')}"`;};
+    const headers=['Student_ID','Full_Name','Email','Phone','Branch','Graduation_Year','CGPA','Backlogs','Attendance_Percentage','Mentor','Technical_Skills','Projects_Count','Application_Status','Eligibility_Status'];
+    const rows=students.map(s=>{const {eligible,reasons}=this.checkEligibility(s,drive);const app=this.applications.find(a=>a.driveId===drive.id&&a.studentId.toUpperCase()===s.Student_ID.toUpperCase());return{eligible,line:[s.Student_ID,s.Full_Name,s.Email,s.Phone||'',s.Branch,s.Graduation_Year||'',s.CGPA.toFixed(2),s.Backlogs,s.Attendance_Percentage,s.Mentor||'Unassigned',s.Technical_Skills.join('; '),s.Projects.length,app?app.status:'Not applied',eligible?'ELIGIBLE':`NOT ELIGIBLE (${reasons.join(' | ')})`].map(cell).join(',')};});
+    const chosen=rows.filter(r=>includeIneligible||r.eligible).sort((a,b)=>Number(b.eligible)-Number(a.eligible));
+    return[headers.join(','),...chosen.map(r=>r.line)].join('\n');
   }
-
-  private getApplications(): JobApplication[] {
-    try {
-      const data = localStorage.getItem(APPLICATIONS_STORAGE_KEY);
-      if (!data) {
-        localStorage.setItem(APPLICATIONS_STORAGE_KEY, JSON.stringify(INITIAL_APPLICATIONS));
-        return INITIAL_APPLICATIONS;
-      }
-      const applications = JSON.parse(data) as JobApplication[];
-      const normalized = applications.map((application) => ({
-        ...application,
-        applicationId: application.applicationId || application.id
-      }));
-      if (normalized.some((application, index) => application.applicationId !== applications[index].applicationId)) {
-        localStorage.setItem(APPLICATIONS_STORAGE_KEY, JSON.stringify(normalized));
-      }
-      return normalized;
-    } catch {
-      return INITIAL_APPLICATIONS;
-    }
-  }
-
-  private getNotifications(): NotificationItem[] {
-    try {
-      const data = localStorage.getItem(NOTIFICATIONS_STORAGE_KEY);
-      if (!data) {
-        localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(INITIAL_NOTIFICATIONS));
-        return INITIAL_NOTIFICATIONS;
-      }
-      return JSON.parse(data);
-    } catch {
-      return INITIAL_NOTIFICATIONS;
-    }
-  }
-
-  public getAllDrives(): PlacementDrive[] {
-    return this.getDrives();
-  }
-
-  public getPublishedDrives(): PlacementDrive[] {
-    return this.getDrives().filter((drive) => !drive.isDemo && (drive.status || 'Active') !== 'Closed');
-  }
-
-  public getDriveById(id: string): PlacementDrive | null {
-    return this.getDrives().find((d) => d.id === id) || null;
-  }
-
-  public createDrive(drive: Omit<PlacementDrive, 'id'>): PlacementDrive {
-    const drives = this.getDrives();
-    const newDrive: PlacementDrive = {
-      ...drive,
-      id: `drive-${Date.now()}`,
-      status: drive.status || 'Active',
-      createdAt: drive.createdAt || new Date().toISOString()
-    };
-    drives.unshift(newDrive);
-    localStorage.setItem(DRIVES_STORAGE_KEY, JSON.stringify(drives));
-
-    // Post an automatic notification to students about new placement drive
-    this.broadcastAnnouncement(
-      `New Placement Drive: ${newDrive.companyName} (${newDrive.role})`,
-      `${newDrive.companyName} has opened registration for ${newDrive.role} offering ${newDrive.packageLPA}. Deadline to apply is ${newDrive.applicationDeadline}.`,
-      'drive'
-    );
-
-    return newDrive;
-  }
-
-  public updateDrive(id: string, updatedDrive: Partial<PlacementDrive>): boolean {
-    const drives = this.getDrives();
-    const idx = drives.findIndex((d) => d.id === id);
-    if (idx === -1) return false;
-    drives[idx] = { ...drives[idx], ...updatedDrive };
-    localStorage.setItem(DRIVES_STORAGE_KEY, JSON.stringify(drives));
-    return true;
-  }
-
-  public deleteDrive(id: string): boolean {
-    const drives = this.getDrives();
-    const filtered = drives.filter((d) => d.id !== id);
-    if (filtered.length === drives.length) return false;
-    localStorage.setItem(DRIVES_STORAGE_KEY, JSON.stringify(filtered));
-    return true;
-  }
-
-  public clearAllDrives(): void {
-    localStorage.setItem(DRIVES_STORAGE_KEY, JSON.stringify([]));
-  }
-
-  public clearDemoData(): void {
-    const drives = this.getDrives();
-    const demoDriveIds = new Set(drives.filter((drive) => drive.isDemo).map((drive) => drive.id));
-    localStorage.setItem(DRIVES_STORAGE_KEY, JSON.stringify(drives.filter((drive) => !drive.isDemo)));
-    localStorage.setItem(
-      APPLICATIONS_STORAGE_KEY,
-      JSON.stringify(this.getApplications().filter((application) => !demoDriveIds.has(application.driveId)))
-    );
-  }
-
-  public resetToDefaultDrives(): void {
-    localStorage.setItem(DRIVES_STORAGE_KEY, JSON.stringify(INITIAL_DRIVES));
-  }
-
-  public getAllApplications(): JobApplication[] {
-    return this.getApplications();
-  }
-
-  public getApplicationsForDrive(driveId: string): JobApplication[] {
-    return this.getApplications().filter((a) => a.driveId === driveId);
-  }
-
-  public checkEligibility(student: StudentRecord, drive: PlacementDrive): { eligible: boolean; reasons: string[] } {
-    const reasons: string[] = [];
-
-    if (student.CGPA < drive.eligibility.minCGPA) {
-      reasons.push(`CGPA (${student.CGPA.toFixed(2)}) is below required minimum ${drive.eligibility.minCGPA}`);
-    }
-    if (student.Backlogs > drive.eligibility.maxBacklogs) {
-      reasons.push(`Student has ${student.Backlogs} active backlogs (maximum permitted: ${drive.eligibility.maxBacklogs})`);
-    }
-    if (student.Graduation_Year !== drive.eligibility.graduationYear) {
-      reasons.push(`Graduation year (${student.Graduation_Year}) does not match required year ${drive.eligibility.graduationYear}`);
-    }
-    if (!drive.eligibility.allowedBranches.includes(student.Branch)) {
-      reasons.push(`Branch '${student.Branch}' is not in the approved branches list`);
-    }
-
-    return {
-      eligible: reasons.length === 0,
-      reasons
-    };
-  }
-
-  public getApplicationsByStudent(studentId: string): JobApplication[] {
-    const all = this.getApplications();
-    return all.filter((a) => a.studentId.trim().toUpperCase() === studentId.trim().toUpperCase());
-  }
-
-  public applyToDrive(student: StudentRecord, drive: PlacementDrive): { success: boolean; message: string } {
-    const apps = this.getApplications();
-    const already = apps.find(
-      (application) => application.studentId.trim().toUpperCase() === student.Student_ID.trim().toUpperCase() && application.driveId === drive.id
-    );
-    if (already) return { success: false, message: 'Already Applied' };
-
-    const publishedDrive = this.getDrives().find((candidate) => candidate.id === drive.id && !candidate.isDemo);
-    if (!publishedDrive || (publishedDrive.status || 'Active') !== 'Active') {
-      return { success: false, message: 'This placement drive is not currently open for applications.' };
-    }
-
-    const { eligible, reasons } = this.checkEligibility(student, publishedDrive);
-    if (!eligible) {
-      return { success: false, message: `Eligibility criteria not met: ${reasons.join(', ')}` };
-    }
-
-    const applicationId = `app-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const newApp: JobApplication = {
-      id: applicationId,
-      applicationId,
-      driveId: publishedDrive.id,
-      studentId: student.Student_ID,
-      companyName: publishedDrive.companyName,
-      role: publishedDrive.role,
-      packageLPA: publishedDrive.packageLPA,
-      appliedDate: new Date().toISOString().split('T')[0],
-      status: 'Applied',
-      stageNotes: 'Application received and verified by T&P portal. Ready for recruiter shortlisting.'
-    };
-    apps.unshift(newApp);
-    localStorage.setItem(APPLICATIONS_STORAGE_KEY, JSON.stringify(apps));
-    return { success: true, message: `Successfully applied to ${drive.companyName} for ${drive.role}!` };
-  }
-
-  public updateApplicationStatus(applicationId: string, status: JobApplication['status'], notes?: string): boolean {
-    const apps = this.getApplications();
-    const idx = apps.findIndex((a) => a.id === applicationId);
-    if (idx === -1) return false;
-    apps[idx].status = status;
-    if (notes) apps[idx].stageNotes = notes;
-    localStorage.setItem(APPLICATIONS_STORAGE_KEY, JSON.stringify(apps));
-
-    // Post an announcement/notification for student
-    const notifMsg = notes
-      ? `T&P Cell updated your application for ${apps[idx].companyName} (${apps[idx].role}) to "${status}". Remarks: "${notes}"`
-      : `T&P Cell updated your application for ${apps[idx].companyName} (${apps[idx].role}) to "${status}".`;
-
-    this.broadcastAnnouncement(
-      `Application Status: ${apps[idx].companyName} · ${status}`,
-      notifMsg,
-      'alert'
-    );
-
-    return true;
-  }
-
-  public broadcastAnnouncement(
-    title: string,
-    message: string,
-    type: NotificationItem['type'] = 'drive'
-  ): void {
-    const items = this.getNotifications();
-    const newNotif: NotificationItem = {
-      id: `notif-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-      title,
-      message,
-      timestamp: 'Just now',
-      type,
-      read: false
-    };
-    items.unshift(newNotif);
-    localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(items));
-  }
-
-  public exportEligibleStudentsCsv(students: StudentRecord[], drive: PlacementDrive): string {
-    const headers = [
-      'Student_ID',
-      'Full_Name',
-      'Email',
-      'Phone',
-      'Branch',
-      'CGPA',
-      'Backlogs',
-      'Attendance_Percentage',
-      'Technical_Skills',
-      'Projects_Count',
-      'Eligibility_Status'
-    ];
-
-    const rows = students.map((s) => {
-      const { eligible, reasons } = this.checkEligibility(s, drive);
-      return [
-        s.Student_ID,
-        `"${s.Full_Name.replace(/"/g, '""')}"`,
-        s.Email,
-        s.Phone || 'N/A',
-        `"${s.Branch}"`,
-        s.CGPA.toFixed(2),
-        s.Backlogs,
-        s.Attendance_Percentage,
-        `"${s.Technical_Skills.join('; ')}"`,
-        s.Projects.length,
-        eligible ? 'ELIGIBLE' : `DISQUALIFIED (${reasons.join(' | ')})`
-      ].join(',');
-    });
-
-    return [headers.join(','), ...rows].join('\n');
-  }
-
-  public getNotificationsForStudent(_studentId: string): NotificationItem[] {
-    return this.getNotifications();
-  }
-
-  public markNotificationAsRead(id: string): void {
-    const items = this.getNotifications();
-    const idx = items.findIndex((n) => n.id === id);
-    if (idx >= 0) {
-      items[idx].read = true;
-      localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(items));
-    }
-  }
-
-  /**
-   * Recruiter 2-Stage Matching:
-   * Stage 1: Hard eligibility filters (CGPA, Backlogs, Branch)
-   * Stage 2: Fit score based on required skills & project volume
-   */
-  public matchCandidatesForRole(
-    allStudents: StudentRecord[],
-    criteria: {
-      minCGPA: number;
-      maxBacklogs: number;
-      branches: string[];
-      requiredSkills: string[];
-    }
-  ): Array<{
-    student: StudentRecord;
-    stage1Passed: boolean;
-    stage1FailReasons: string[];
-    stage2FitScore: number;
-    matchingSkills: string[];
-    missingSkills: string[];
-    readinessScore: number;
-  }> {
-    return allStudents.map((stu) => {
-      const failReasons: string[] = [];
-      if (stu.CGPA < criteria.minCGPA) failReasons.push(`CGPA ${stu.CGPA.toFixed(2)} < ${criteria.minCGPA}`);
-      if (stu.Backlogs > criteria.maxBacklogs) failReasons.push(`${stu.Backlogs} Backlogs > ${criteria.maxBacklogs}`);
-      if (criteria.branches.length > 0 && !criteria.branches.includes(stu.Branch)) {
-        failReasons.push(`Branch ${stu.Branch} not in filter`);
-      }
-
-      const stage1Passed = failReasons.length === 0;
-
-      const studentSkillsLower = (stu.Technical_Skills ?? []).map((s) => s.toLowerCase());
-      const matchingSkills = criteria.requiredSkills.filter((req) =>
-        studentSkillsLower.some((s) => s.includes(req.toLowerCase()) || req.toLowerCase().includes(s))
-      );
-      const missingSkills = criteria.requiredSkills.filter(
-        (req) => !studentSkillsLower.some((s) => s.includes(req.toLowerCase()) || req.toLowerCase().includes(s))
-      );
-
-      const skillFitPercent = criteria.requiredSkills.length > 0
-        ? (matchingSkills.length / criteria.requiredSkills.length) * 60
-        : 60;
-      const projectBonus = Math.min(20, (stu.Projects?.length ?? 0) * 7);
-      const codingBonus = Math.min(20, ((stu.Coding_Activity?.problemsSolved ?? 0) / 400) * 20);
-
-      const stage2FitScore = Math.min(100, Math.round(skillFitPercent + projectBonus + codingBonus));
-      const readinessScore = readinessService.evaluateStudentReadiness(stu).overallScore;
-
-      return {
-        student: stu,
-        stage1Passed,
-        stage1FailReasons: failReasons,
-        stage2FitScore,
-        matchingSkills,
-        missingSkills,
-        readinessScore
-      };
-    }).sort((a, b) => {
-      // Hard filter passes come first, then ranked by stage2FitScore
-      if (a.stage1Passed && !b.stage1Passed) return -1;
-      if (!a.stage1Passed && b.stage1Passed) return 1;
-      return b.stage2FitScore - a.stage2FitScore;
-    });
-  }
+  public matchCandidatesForRole(allStudents:StudentRecord[],criteria:{minCGPA:number;maxBacklogs:number;branches:string[];requiredSkills:string[]}){return allStudents.map(stu=>{const fail:string[]=[];if(stu.CGPA<criteria.minCGPA)fail.push(`CGPA ${stu.CGPA.toFixed(2)} < ${criteria.minCGPA}`);if(stu.Backlogs>criteria.maxBacklogs)fail.push(`${stu.Backlogs} Backlogs > ${criteria.maxBacklogs}`);if(criteria.branches.length&&!criteria.branches.some(b=>sameBranch(b,stu.Branch)))fail.push(`Branch ${stu.Branch} not in filter`);const stage1Passed=!fail.length;const skills=stu.Technical_Skills.map(s=>s.toLowerCase());const matchingSkills=criteria.requiredSkills.filter(r=>skills.some(s=>s.includes(r.toLowerCase())||r.toLowerCase().includes(s)));const missingSkills=criteria.requiredSkills.filter(r=>!skills.some(s=>s.includes(r.toLowerCase())||r.toLowerCase().includes(s)));const skillFit=criteria.requiredSkills.length?(matchingSkills.length/criteria.requiredSkills.length)*60:60;const projectBonus=Math.min(20,stu.Projects.length*7);const codingBonus=Math.min(20,(stu.Coding_Activity.problemsSolved/400)*20);const stage2FitScore=Math.min(100,Math.round(skillFit+projectBonus+codingBonus));const readinessScore=Math.min(98,Math.round((stu.CGPA/10)*40+stu.Technical_Skills.length*5+stu.Projects.length*10));return{student:stu,stage1Passed,stage1FailReasons:fail,stage2FitScore,matchingSkills,missingSkills,readinessScore};}).sort((a,b)=>a.stage1Passed===b.stage1Passed?b.stage2FitScore-a.stage2FitScore:a.stage1Passed?-1:1);}
 }
-
-export const placementService = new PlacementService();
+export const placementService=new PlacementService();

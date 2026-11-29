@@ -1,546 +1,95 @@
-import React, { useState } from 'react';
-import { StudentRecord, ExtractedResumeData } from '../../types';
-import { resumeParserService } from '../../services/resumeParserService';
-import { studentService } from '../../services/studentService';
-import {
-  Upload,
-  FileText,
-  CheckCircle2,
-  Sparkles,
-  ArrowRight,
-  X,
-  Code2,
-  Award,
-  Layers,
-  GraduationCap,
-  RefreshCw,
-  Plus
-} from 'lucide-react';
+﻿import React, { useState } from 'react';
+import { CheckCircle2, FileText, GraduationCap, Trash2, Upload, X } from 'lucide-react';
+import { StudentRecord } from '../../types';
+import { apiClient } from '../../services/apiClient';
+import { applyResumeReview, buildResumeReview, ResumeReviewItem } from '../../services/resumeProfileMapping';
+import { withResumeLibrary } from '../../services/resumeLibrary';
 
-interface Props {
-  isOpen: boolean;
-  student: StudentRecord;
-  onClose: () => void;
-  onComplete: (updated: StudentRecord) => void;
-}
+interface Props { isOpen:boolean; student:StudentRecord; onClose:()=>void; onComplete:(updated:StudentRecord)=>void }
 
-export const StudentResumeUploadModal: React.FC<Props> = ({
-  isOpen,
-  student,
-  onClose,
-  onComplete
-}) => {
-  const [step, setStep] = useState<'upload' | 'scanning' | 'review'>('upload');
-  const [resumeText, setResumeText] = useState('');
-  const [uploadedFileName, setUploadedFileName] = useState('');
-  const [extractedData, setExtractedData] = useState<ExtractedResumeData | null>(null);
-  const [scanProgress, setScanProgress] = useState(0);
-  const [scanMessage, setScanMessage] = useState('Initializing parser...');
+export const StudentResumeUploadModal:React.FC<Props>=({isOpen,student,onClose,onComplete})=>{
+  const [items,setItems]=useState<ResumeReviewItem[]>([]);
+  const [resumeName,setResumeName]=useState(student.ResumeFileName||'');
+  const [resumeLabel,setResumeLabel]=useState('');
+  const [targetRole,setTargetRole]=useState('');
+  const [parseStatus,setParseStatus]=useState<'PARSED'|'PARTIALLY_PARSED'|'FAILED'|null>(null);
+  const [sectionDiagnostics,setSectionDiagnostics]=useState<Record<string,{status:string;recordCount:number}>>({});
+  const [warnings,setWarnings]=useState<string[]>([]);
+  const [generationNotice,setGenerationNotice]=useState('');
+  const [error,setError]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [review,setReview]=useState(false);
+  const [editing,setEditing]=useState(false);
+  if(!isOpen)return null;
 
-  // Editable review fields
-  const [editCgpa, setEditCgpa] = useState<number>(student.CGPA || 0);
-  const [editSkills, setEditSkills] = useState<string[]>(student.Technical_Skills || []);
-  const [newSkillInput, setNewSkillInput] = useState('');
-  const [editProjects, setEditProjects] = useState<string[]>(student.Projects || []);
-  const [newProjectInput, setNewProjectInput] = useState('');
-  const [editCerts, setEditCerts] = useState<string[]>(student.Certifications || []);
-  const [newCertInput, setNewCertInput] = useState('');
-  const [editLeetcode, setEditLeetcode] = useState<number>(student.Coding_Activity?.leetcodeSolved || 0);
-  const [editCodechef, setEditCodechef] = useState<number>(student.Coding_Activity?.codechefSolved || 0);
-  const [editAptitude, setEditAptitude] = useState<number>(student.Aptitude_Score || 0);
-  const [editCommunication, setEditCommunication] = useState<number>(student.Communication_Score || 0);
-  const [editTargetRole, setEditTargetRole] = useState(student.Target_Role || '');
-
-  if (!isOpen) return null;
-
-  const handleProcessText = (text: string, filename: string) => {
-    setResumeText(text);
-    setUploadedFileName(filename);
-    setStep('scanning');
-    setScanProgress(15);
-    setScanMessage('Ingesting document structure...');
-
-    setTimeout(() => {
-      setScanProgress(45);
-      setScanMessage('Extracting academic metrics, LeetCode, CodeChef & Aptitude...');
-    }, 400);
-
-    setTimeout(() => {
-      setScanProgress(75);
-      setScanMessage('Detecting verified technical skills & projects...');
-    }, 800);
-
-    setTimeout(() => {
-      const extracted = resumeParserService.parseResumeText(text, filename);
-      setExtractedData(extracted);
-      setEditCgpa(extracted.cgpa ?? student.CGPA ?? 0);
-      setEditSkills(extracted.technicalSkills || []);
-      setEditProjects(extracted.projects || []);
-      setEditCerts(extracted.certifications || []);
-      setEditLeetcode(extracted.codingProfiles?.leetcodeSolved ?? student.Coding_Activity?.leetcodeSolved ?? 0);
-      setEditCodechef(extracted.codingProfiles?.codechefSolved ?? student.Coding_Activity?.codechefSolved ?? 0);
-      setEditAptitude(extracted.aptitudeScore ?? student.Aptitude_Score ?? 0);
-      setEditCommunication(extracted.communicationScore ?? student.Communication_Score ?? 0);
-      setEditTargetRole(extracted.targetRole || student.Target_Role || 'Software Engineer');
-
-      setScanProgress(100);
-      setScanMessage('Extraction complete!');
-      setStep('review');
-    }, 1200);
+  const upload=async(event:React.ChangeEvent<HTMLInputElement>)=>{
+    const file=event.target.files?.[0]; if(!file)return;
+    setError('');setWarnings([]);setBusy(true);setReview(false);setParseStatus(null);setSectionDiagnostics({});
+    try{
+      const ext=file.name.toLowerCase().slice(file.name.lastIndexOf('.'));
+      if(!['.pdf','.docx','.doc','.txt'].includes(ext))throw new Error('Choose a PDF, DOC, DOCX, or TXT resume.');
+      if(file.size===0||file.size>5*1024*1024)throw new Error('Resume files must be greater than 0 bytes and no larger than 5 MB.');
+      const result=await apiClient.uploadResume(student.Student_ID,file,{label:resumeLabel,targetRole});
+      const updated=withResumeLibrary({...student,...result.resume},result.resumes);
+      setResumeName(result.resume.ResumeFileName);
+      onComplete(updated);
+      setParseStatus(result.status);setWarnings(result.warnings||[]);setSectionDiagnostics(Object.fromEntries(Object.entries(result.extracted.sectionDiagnostics||{}).map(([key,value])=>[key,{...value,status:result.status==='FAILED'?'extraction_failed':value.status}])));
+      setGenerationNotice(result.extracted.generation?.notice||'');
+      const found=buildResumeReview(result.extracted,updated);
+      setItems(found);setReview(found.some(item=>item.supported));
+    }catch(cause){setError(cause instanceof Error?cause.message:'Resume upload or extraction failed.');}
+    finally{setBusy(false);event.target.value='';}
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const content = (event.target?.result as string) || '';
-      handleProcessText(content, file.name);
-    };
-    reader.readAsText(file);
+  const updateItem=(index:number,patch:Partial<ResumeReviewItem>)=>setItems(current=>current.map((item,i)=>i===index?{...item,...patch}:item));
+  const removeItem=(index:number)=>setItems(current=>current.filter((_,i)=>i!==index));
+  const updateRecord=(index:number,key:string,raw:string)=>setItems(current=>current.map((item,i)=>{
+    if(i!==index||!item.record)return item;const prior=item.record[key];const value=Array.isArray(prior)?raw.split(/\r?\n/).map(x=>x.trim()).filter(Boolean):raw.trim()||null;
+    return {...item,record:{...item.record,[key]:value}};
+  }));
+  const apply=async()=>{
+    setBusy(true);setError('');
+    try{
+      const next=applyResumeReview(student,items);
+      const saved=await apiClient.saveStudent(next);
+      onComplete(saved);onClose();
+    }catch(cause){setError(cause instanceof Error?cause.message:'Could not save the reviewed profile information.');}
+    finally{setBusy(false);}
   };
 
-  const handleLoadSample = () => {
-    const sample = resumeParserService.getSampleResumeText();
-    handleProcessText(sample, 'Standard_Resume_Template.txt');
-  };
-
-  const handleAddSkill = () => {
-    if (!newSkillInput.trim()) return;
-    if (!editSkills.includes(newSkillInput.trim())) {
-      setEditSkills([...editSkills, newSkillInput.trim()]);
-    }
-    setNewSkillInput('');
-  };
-
-  const handleRemoveSkill = (skill: string) => {
-    setEditSkills(editSkills.filter((s) => s !== skill));
-  };
-
-  const handleAddProject = () => {
-    if (!newProjectInput.trim()) return;
-    setEditProjects([...editProjects, newProjectInput.trim()]);
-    setNewProjectInput('');
-  };
-
-  const handleRemoveProject = (idx: number) => {
-    setEditProjects(editProjects.filter((_, i) => i !== idx));
-  };
-
-  const handleAddCert = () => {
-    if (!newCertInput.trim()) return;
-    setEditCerts([...editCerts, newCertInput.trim()]);
-    setNewCertInput('');
-  };
-
-  const handleRemoveCert = (idx: number) => {
-    setEditCerts(editCerts.filter((_, i) => i !== idx));
-  };
-
-  const handleApplyToProfile = () => {
-    const totalProblems = editLeetcode + editCodechef;
-    const updatedRecord: StudentRecord = {
-      ...student,
-      Full_Name: extractedData?.fullName || student.Full_Name,
-      Email: extractedData?.email || student.Email,
-      Phone: extractedData?.phone || student.Phone,
-      CGPA: editCgpa,
-      Attendance_Percentage: student.Attendance_Percentage || 0,
-      Backlogs: student.Backlogs || 0,
-      Technical_Skills: editSkills,
-      Projects: editProjects,
-      Certifications: editCerts,
-      Internships: extractedData?.internships && extractedData.internships.length > 0 ? extractedData.internships : student.Internships,
-      Coding_Activity: {
-        platform: 'LeetCode',
-        problemsSolved: totalProblems,
-        contestRating: extractedData?.codingProfiles?.contestRating || student.Coding_Activity?.contestRating || 0,
-        leetcodeSolved: editLeetcode,
-        leetcodeRating: extractedData?.codingProfiles?.leetcodeRating || student.Coding_Activity?.leetcodeRating || 0,
-        codechefSolved: editCodechef,
-        codechefRating: extractedData?.codingProfiles?.codechefRating || student.Coding_Activity?.codechefRating || 0
-      },
-      Aptitude_Score: editAptitude,
-      Communication_Score: editCommunication,
-      Target_Role: editTargetRole,
-      Bio: extractedData?.bio || student.Bio,
-      isProfileCompleted: true,
-      ResumeUploaded: true,
-      ResumeFileName: uploadedFileName || 'Candidate_Resume.pdf',
-      UpdatedAt: new Date().toISOString()
-    };
-
-    studentService.updateStudent(updatedRecord);
-    onComplete(updatedRecord);
-    onClose();
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-      <div className="bg-white dark:bg-[#142024] rounded-3xl max-w-2xl w-full shadow-2xl border border-[#E4ECEA] dark:border-[#1F333A] overflow-hidden flex flex-col max-h-[90vh] transition-colors">
-        {/* Header */}
-        <div className="p-6 border-b border-[#E4ECEA] dark:border-[#1F333A] flex items-center justify-between bg-[#F7FBFB] dark:bg-[#0E171A]">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#EAF7F8] dark:bg-[#122D29] text-[#2EA396] dark:text-[#58BDB2] flex items-center justify-center font-bold border border-[#58BDB2]/30 dark:border-[#27665E]">
-              <Sparkles className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="text-base font-bold text-[#263238] dark:text-[#F1F5F9]">Resume AI Profile Extraction</h3>
-              <p className="text-xs text-[#687572] dark:text-[#94A3B8]">
-                Extract LeetCode, CodeChef, Aptitude, Soft Skills, CGPA, and competencies directly from your resume.
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            className="p-1 text-[#687572] dark:text-[#94A3B8] hover:text-[#263238] dark:hover:text-[#F1F5F9] rounded-lg hover:bg-neutral-100 dark:hover:bg-[#1C2C32] transition-colors cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Modal Body */}
-        <div className="p-6 overflow-y-auto flex-1">
-          {/* STEP 1: UPLOAD */}
-          {step === 'upload' && (
-            <div className="space-y-6">
-              <div className="border-2 border-dashed border-[#58BDB2]/50 hover:border-[#58BDB2] rounded-3xl p-8 text-center bg-[#F7FBFB] dark:bg-[#0E171A] hover:bg-[#EAF7F8]/40 dark:hover:bg-[#122D29]/40 transition-colors">
-                <input
-                  type="file"
-                  id="resume-file-input"
-                  accept=".pdf,.txt,.docx"
-                  onChange={handleFileUpload}
-                  className="hidden"
-                />
-                <label htmlFor="resume-file-input" className="cursor-pointer space-y-4 block">
-                  <div className="w-16 h-16 rounded-2xl bg-white dark:bg-[#18282D] text-[#58BDB2] mx-auto flex items-center justify-center shadow-xs border border-[#58BDB2]/30 dark:border-[#27665E]">
-                    <Upload className="w-8 h-8" />
-                  </div>
-                  <div className="space-y-1">
-                    <div className="text-sm font-bold text-[#263238] dark:text-[#F1F5F9]">
-                      Click to choose or drag & drop your resume file
-                    </div>
-                    <div className="text-xs text-[#687572] dark:text-[#94A3B8]">
-                      Accepts PDF, TXT, or DOCX formats
-                    </div>
-                  </div>
-                  <div className="pt-2">
-                    <span className="px-4 py-2 bg-[#58BDB2] hover:bg-[#48a99f] text-white rounded-xl text-xs font-semibold shadow-xs transition-colors inline-block">
-                      Select Resume Document
-                    </span>
-                  </div>
-                </label>
-              </div>
-
-              {/* Paste Text Alternative */}
-              <div className="space-y-2">
-                <div className="text-xs font-bold text-[#263238] dark:text-[#F1F5F9]">Or Paste Resume Plain Text Directly</div>
-                <textarea
-                  value={resumeText}
-                  onChange={(e) => setResumeText(e.target.value)}
-                  placeholder="Paste raw resume contents including education, LeetCode/CodeChef solved, technical skills, and projects..."
-                  rows={4}
-                  className="w-full text-xs p-3 rounded-xl border border-[#E4ECEA] dark:border-[#1F333A] bg-[#F7FBFB] dark:bg-[#0E171A] text-[#263238] dark:text-[#F1F5F9] focus:bg-white dark:focus:bg-[#122024] focus:outline-none focus:border-[#58BDB2]"
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={handleLoadSample}
-                    className="text-xs text-[#2EA396] dark:text-[#58BDB2] hover:underline font-semibold cursor-pointer"
-                  >
-                    Paste standard resume template to preview format
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={!resumeText.trim()}
-                    onClick={() => handleProcessText(resumeText, 'Pasted_Resume_Text.txt')}
-                    className="px-4 py-2 bg-[#58BDB2] disabled:opacity-50 hover:bg-[#48a99f] text-white rounded-xl text-xs font-semibold transition-colors cursor-pointer shadow-xs"
-                  >
-                    Process Text
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* STEP 2: SCANNING */}
-          {step === 'scanning' && (
-            <div className="py-12 text-center space-y-6">
-              <div className="w-16 h-16 mx-auto rounded-2xl bg-[#EAF7F8] dark:bg-[#122D29] text-[#58BDB2] flex items-center justify-center animate-pulse border border-[#58BDB2]/30 dark:border-[#27665E]">
-                <RefreshCw className="w-8 h-8 animate-spin" />
-              </div>
-
-              <div className="space-y-1.5">
-                <h4 className="text-base font-bold text-[#263238] dark:text-[#F1F5F9]">Extracting Profile Attributes</h4>
-                <p className="text-xs text-[#687572] dark:text-[#94A3B8]">{scanMessage}</p>
-              </div>
-
-              <div className="w-64 mx-auto h-2 bg-neutral-100 dark:bg-neutral-800 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-[#58BDB2] rounded-full transition-all duration-300"
-                  style={{ width: `${scanProgress}%` }}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* STEP 3: REVIEW & CONFIRM */}
-          {step === 'review' && extractedData && (
-            <div className="space-y-5 text-xs">
-              <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span>
-                    Successfully parsed <strong>{uploadedFileName}</strong>! Please review and modify any information below before saving to your profile.
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setStep('upload')}
-                  className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer shrink-0 ml-2"
-                >
-                  Re-upload
-                </button>
-              </div>
-
-              {/* Row 1: Academic & Coding Problem Counts */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="text-[#687572] dark:text-[#94A3B8] font-semibold block mb-1">Cumulative CGPA</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    max="10"
-                    value={editCgpa}
-                    onChange={(e) => setEditCgpa(parseFloat(e.target.value) || 0)}
-                    className="w-full px-3 py-2 bg-white dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] rounded-lg font-mono font-bold text-[#263238] dark:text-[#F1F5F9] focus:border-[#58BDB2] focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-[#687572] dark:text-[#94A3B8] font-semibold block mb-1">LeetCode Solved</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={editLeetcode}
-                    onChange={(e) => setEditLeetcode(parseInt(e.target.value, 10) || 0)}
-                    className="w-full px-3 py-2 bg-white dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] rounded-lg font-mono font-bold text-[#263238] dark:text-[#F1F5F9] focus:border-[#58BDB2] focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-[#687572] dark:text-[#94A3B8] font-semibold block mb-1">CodeChef Solved</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={editCodechef}
-                    onChange={(e) => setEditCodechef(parseInt(e.target.value, 10) || 0)}
-                    className="w-full px-3 py-2 bg-white dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] rounded-lg font-mono font-bold text-[#263238] dark:text-[#F1F5F9] focus:border-[#58BDB2] focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              {/* Row 2: Aptitude, Soft Skills, Target Role */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="text-[#687572] dark:text-[#94A3B8] font-semibold block mb-1">Aptitude Score (%)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    value={editAptitude}
-                    onChange={(e) => setEditAptitude(parseInt(e.target.value, 10) || 0)}
-                    className="w-full px-3 py-2 bg-white dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] rounded-lg font-mono font-bold text-[#263238] dark:text-[#F1F5F9] focus:border-[#58BDB2] focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-[#687572] dark:text-[#94A3B8] font-semibold block mb-1">Soft Skills / Comm (/10)</label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0"
-                    max="10"
-                    value={editCommunication}
-                    onChange={(e) => setEditCommunication(parseFloat(e.target.value) || 0)}
-                    className="w-full px-3 py-2 bg-white dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] rounded-lg font-mono font-bold text-[#263238] dark:text-[#F1F5F9] focus:border-[#58BDB2] focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-[#687572] dark:text-[#94A3B8] font-semibold block mb-1">Target Role</label>
-                  <input
-                    type="text"
-                    value={editTargetRole}
-                    onChange={(e) => setEditTargetRole(e.target.value)}
-                    className="w-full px-3 py-2 bg-white dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] rounded-lg font-medium text-[#263238] dark:text-[#F1F5F9] focus:border-[#58BDB2] focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              {/* Technical Skills Extracted */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-[#263238] dark:text-[#F1F5F9] flex items-center gap-1.5">
-                    <Code2 className="w-4 h-4 text-[#58BDB2]" />
-                    <span>Extracted Technical Skills ({editSkills.length})</span>
-                  </span>
-                  <span className="text-[11px] text-[#687572] dark:text-[#94A3B8]">Click 'x' to remove</span>
-                </div>
-
-                <div className="flex flex-wrap gap-1.5 p-3 rounded-xl bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] max-h-36 overflow-y-auto">
-                  {editSkills.map((sk) => (
-                    <span
-                      key={sk}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EAF7F8] dark:bg-[#122D29] border border-[#58BDB2]/30 dark:border-[#27665E] text-[#2EA396] dark:text-[#58BDB2] font-semibold text-xs"
-                    >
-                      <span>{sk}</span>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveSkill(sk)}
-                        className="hover:text-red-500 cursor-pointer ml-0.5"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-
-                {/* Add Skill */}
-                <div className="flex items-center gap-2 pt-1">
-                  <input
-                    type="text"
-                    value={newSkillInput}
-                    onChange={(e) => setNewSkillInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddSkill();
-                      }
-                    }}
-                    placeholder="Add missing skill (e.g. Docker, PyTorch)..."
-                    className="flex-1 px-3 py-1.5 bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] text-[#263238] dark:text-[#F1F5F9] rounded-lg text-xs focus:bg-white dark:focus:bg-[#122024] focus:outline-none focus:border-[#58BDB2]"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddSkill}
-                    className="px-3 py-1.5 bg-neutral-100 dark:bg-[#1E2E33] hover:bg-neutral-200 dark:hover:bg-[#253940] text-[#263238] dark:text-[#F1F5F9] rounded-lg text-xs font-semibold cursor-pointer"
-                  >
-                    Add
-                  </button>
-                </div>
-              </div>
-
-              {/* Projects Extracted */}
-              <div className="space-y-2">
-                <span className="font-bold text-[#263238] dark:text-[#F1F5F9] flex items-center gap-1.5">
-                  <Layers className="w-4 h-4 text-[#8B5CF6]" />
-                  <span>Projects ({editProjects.length})</span>
-                </span>
-                <div className="space-y-1.5">
-                  {editProjects.map((p, idx) => (
-                    <div
-                      key={idx}
-                      className="p-2.5 bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] rounded-lg flex items-center justify-between text-xs text-[#263238] dark:text-[#F1F5F9]"
-                    >
-                      <span className="truncate pr-2">{p}</span>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveProject(idx)}
-                        className="text-[#687572] dark:text-[#94A3B8] hover:text-red-500 cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-                <div className="flex items-center gap-2 pt-1">
-                  <input
-                    type="text"
-                    value={newProjectInput}
-                    onChange={(e) => setNewProjectInput(e.target.value)}
-                    placeholder="Add project title & tech stack..."
-                    className="flex-1 px-3 py-1.5 bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] text-[#263238] dark:text-[#F1F5F9] rounded-lg text-xs focus:bg-white dark:focus:bg-[#122024] focus:outline-none focus:border-[#58BDB2]"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddProject}
-                    className="px-3 py-1.5 bg-neutral-100 dark:bg-[#1E2E33] hover:bg-neutral-200 dark:hover:bg-[#253940] text-[#263238] dark:text-[#F1F5F9] rounded-lg text-xs font-semibold cursor-pointer"
-                  >
-                    Add
-                  </button>
-                </div>
-              </div>
-
-              {/* Certifications Extracted */}
-              <div className="space-y-2">
-                <span className="font-bold text-[#263238] dark:text-[#F1F5F9] flex items-center gap-1.5">
-                  <Award className="w-4 h-4 text-[#EA580C]" />
-                  <span>Certifications ({editCerts.length})</span>
-                </span>
-                <div className="space-y-1.5">
-                  {editCerts.map((c, idx) => (
-                    <div
-                      key={idx}
-                      className="p-2.5 bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] rounded-lg flex items-center justify-between text-xs text-[#263238] dark:text-[#F1F5F9]"
-                    >
-                      <span className="truncate pr-2">{c}</span>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveCert(idx)}
-                        className="text-[#687572] dark:text-[#94A3B8] hover:text-red-500 cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-                <div className="flex items-center gap-2 pt-1">
-                  <input
-                    type="text"
-                    value={newCertInput}
-                    onChange={(e) => setNewCertInput(e.target.value)}
-                    placeholder="Add certification (e.g. AWS Solutions Architect)..."
-                    className="flex-1 px-3 py-1.5 bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] text-[#263238] dark:text-[#F1F5F9] rounded-lg text-xs focus:bg-white dark:focus:bg-[#122024] focus:outline-none focus:border-[#58BDB2]"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddCert}
-                    className="px-3 py-1.5 bg-neutral-100 dark:bg-[#1E2E33] hover:bg-neutral-200 dark:hover:bg-[#253940] text-[#263238] dark:text-[#F1F5F9] rounded-lg text-xs font-semibold cursor-pointer"
-                  >
-                    Add
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Footer actions */}
-        <div className="p-4 border-t border-[#E4ECEA] dark:border-[#1F333A] bg-[#F7FBFB] dark:bg-[#0E171A] flex items-center justify-between transition-colors">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 text-xs font-semibold text-[#687572] dark:text-[#94A3B8] hover:text-[#263238] dark:hover:text-[#F1F5F9] transition-colors cursor-pointer"
-          >
-            Cancel
-          </button>
-
-          {step === 'review' && (
-            <button
-              type="button"
-              onClick={handleApplyToProfile}
-              className="px-5 py-2.5 bg-[#58BDB2] hover:bg-[#48a99f] text-white rounded-xl text-xs font-semibold shadow-xs transition-colors flex items-center gap-2 cursor-pointer"
-            >
-              <span>Apply All Attributes to Profile</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
+  const sections=['Personal and Contact Information','Education','Technical Skills','Demonstrated Projects','Internship Experience','Professional Experience','Industry Certifications','Achievements and Awards','Workshops and Training','Positions of Responsibility','Publications and Research','Extracurricular Activities','Hackathons and Competitions','Coding Profiles'];
+  const emptyText:Record<string,string>={'Internship Experience':'No internship experience was detected in this resume.','Industry Certifications':'No industry certifications were detected in this resume.','Achievements and Awards':'No achievements or awards were detected in this resume.','Professional Experience':'No professional experience was detected in this resume.','Workshops and Training':'No workshops or training were detected in this resume.','Positions of Responsibility':'No positions of responsibility were detected in this resume.','Publications and Research':'No publications or research experience were detected in this resume.','Extracurricular Activities':'No extracurricular activities were detected in this resume.','Hackathons and Competitions':'No hackathons or competitions were detected in this resume.'};
+  const acceptAll=()=>setItems(current=>current.map(item=>({...item,selected:item.supported,summaryAccepted:!!item.summaryValue})));
+  return <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+    <div className="bg-white dark:bg-[#142024] rounded-3xl max-w-3xl w-full shadow-2xl border border-[#E4ECEA] dark:border-[#1F333A] overflow-hidden flex flex-col max-h-[90vh]">
+      <header className="p-5 border-b border-[#E4ECEA] dark:border-[#1F333A] flex items-center justify-between bg-[#F7FBFB] dark:bg-[#0E171A]">
+        <div className="flex items-center gap-3"><div className="w-10 h-10 rounded-xl bg-[#EAF7F8] text-[#2EA396] flex items-center justify-center"><FileText className="w-5 h-5"/></div><div><h2 className="font-bold text-[#263238] dark:text-white">Resume text extraction and profile review</h2><p className="text-xs text-[#687572] dark:text-[#94A3B8]">Local parsing. Extracted information is not verified.</p></div></div>
+        <button onClick={onClose} aria-label="Close" className="p-2 rounded-lg hover:bg-neutral-100 dark:hover:bg-[#1C2C32]"><X className="w-5 h-5"/></button>
+      </header>
+      <main className="p-5 overflow-y-auto space-y-5">
+        <label className="block rounded-2xl border-2 border-dashed border-[#B9DAD6] bg-[#F7FBFB] dark:bg-[#0E171A] p-5 text-center cursor-pointer">
+          <input type="file" accept=".pdf,.doc,.docx,.txt,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" className="sr-only" onChange={upload} disabled={busy}/>
+          <Upload className="w-6 h-6 mx-auto mb-2 text-[#2EA396]"/><span className="font-semibold text-sm text-[#263238] dark:text-white">{busy?'Processing resume...':'Choose PDF, DOC, DOCX, or TXT'}</span><span className="block text-xs text-[#687572] dark:text-[#94A3B8] mt-1">Maximum file size: 5 MB. Original file remains stored locally.</span>
+        </label>
+        <div className="grid sm:grid-cols-2 gap-3"><label className="text-xs text-[#687572] dark:text-[#94A3B8]">Resume name <input value={resumeLabel} onChange={event=>setResumeLabel(event.target.value)} maxLength={80} placeholder="General Resume" className="mt-1 w-full p-2 rounded-lg border border-[#D8E5E2] dark:border-[#1F333A] bg-white dark:bg-[#122024] text-sm text-[#263238] dark:text-white"/></label><label className="text-xs text-[#687572] dark:text-[#94A3B8]">Target role (optional) <input value={targetRole} onChange={event=>setTargetRole(event.target.value)} maxLength={80} placeholder="Data Analyst" className="mt-1 w-full p-2 rounded-lg border border-[#D8E5E2] dark:border-[#1F333A] bg-white dark:bg-[#122024] text-sm text-[#263238] dark:text-white"/></label></div>
+        {error&&<p role="alert" className="text-sm text-red-600 bg-red-50 p-3 rounded-lg">{error}</p>}
+        {resumeName&&<div className="rounded-xl bg-[#F7FBFB] dark:bg-[#0E171A] p-3 text-sm flex items-center gap-2"><CheckCircle2 className="w-4 h-4 text-[#2EA396]"/>Resume uploaded: <strong>{resumeName}</strong></div>}
+        {parseStatus&&<div className="text-sm rounded-xl border border-[#E4ECEA] dark:border-[#1F333A] p-3"><strong>{parseStatus==='PARSED'?'Text extracted and information detected':parseStatus==='PARTIALLY_PARSED'?'Resume parsed partially':'Resume uploaded, but readable text could not be extracted.'}</strong>{parseStatus==='PARTIALLY_PARSED'&&<p className="text-xs mt-1">Some profile fields were not found and remain unchanged.</p>}{warnings.map(w=><p role="status" key={w} className="text-xs mt-1">{w}</p>)}</div>}
+        {generationNotice&&<p role="status" className="text-xs rounded-lg bg-[#F7FBFB] dark:bg-[#0E171A] p-3">{generationNotice}</p>}
+        {review&&<>
+          <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold text-[#263238] dark:text-white flex items-center gap-2"><GraduationCap className="w-4 h-4 text-[#2EA396]"/>Resume information review</h3><div className="flex gap-2"><button type="button" onClick={()=>setEditing(value=>!value)} className="px-3 py-1.5 border rounded-lg text-xs">{editing?'Done editing':'Edit Information'}</button><button type="button" onClick={acceptAll} className="px-3 py-1.5 border rounded-lg text-xs">Accept All</button></div></div>
+          <p className="text-xs text-[#687572] dark:text-[#94A3B8]">Choose which extracted fields to save. Evidence is shown for verification; generated descriptions are separate from resume facts.</p>
+          {sections.map(section=>{const sectionItems=items.map((item,index)=>({item,index})).filter(({item})=>item.section===section);const diagnosticKey:Record<string,string>={'Internship Experience':'internships','Professional Experience':'professionalExperience','Industry Certifications':'certifications','Achievements and Awards':'achievements','Workshops and Training':'workshops','Positions of Responsibility':'leadership','Publications and Research':'publications','Extracurricular Activities':'extracurricular','Hackathons and Competitions':'competitions'};const diagnostic=sectionDiagnostics[diagnosticKey[section]];const emptyMessage=diagnostic?.status==='present_no_records'?'This section is present in the resume, but no structured records could be extracted. Check its formatting or enter the details manually.':diagnostic?.status==='extraction_failed'?'Extraction failed for this section. The parser returned a safe diagnostic without profile data.':emptyText[section]||`No ${section.toLocaleLowerCase()} information was detected in this resume.`;return <section key={section} className="space-y-2"><h4 className="text-sm font-semibold text-[#2EA396]">{section}</h4>{sectionItems.length===0?<p className="text-xs text-[#687572]">{emptyMessage}</p>:<div className="space-y-2">{sectionItems.map(({item,index})=><div key={item.key} className="rounded-xl border border-[#E4ECEA] dark:border-[#1F333A] p-3">
+            <div className="flex gap-3 items-start"><input type="checkbox" aria-label={`Use ${item.label}`} checked={item.selected} disabled={!item.supported} onChange={event=>updateItem(index,{selected:event.target.checked})} className="mt-1 accent-[#2EA396]"/><div className="flex-1 min-w-0"><div className="flex items-start justify-between gap-2"><label className="text-xs font-bold text-[#263238] dark:text-white">{item.label}{!item.supported&&<span className="font-normal text-[#687572]"> · preview only</span>}</label>{item.recordType&&<button type="button" onClick={()=>removeItem(index)} aria-label={`Remove ${item.label}`} className="text-red-600 hover:text-red-700"><Trash2 className="w-4 h-4"/></button>}</div><p className="text-xs text-[#687572] dark:text-[#94A3B8] mt-0.5">Existing value: {item.existing}</p>{item.supported?(item.list?<textarea readOnly={!editing} value={item.value} onChange={event=>updateItem(index,{value:event.target.value})} rows={Math.min(5,Math.max(2,item.value.split('\n').length))} className="mt-2 w-full p-2 rounded-lg border border-[#D8E5E2] dark:border-[#1F333A] bg-white dark:bg-[#122024] text-sm"/>:<input readOnly={!editing} value={item.value} onChange={event=>updateItem(index,{value:event.target.value})} className="mt-2 w-full p-2 rounded-lg border border-[#D8E5E2] dark:border-[#1F333A] bg-white dark:bg-[#122024] text-sm"/>):<p className="text-sm mt-1 text-[#263238] dark:text-white">{item.value}</p>}
+            {item.record&&editing&&<details className="mt-2"><summary className="cursor-pointer text-xs text-[#2EA396]">Edit structured details</summary><div className="grid sm:grid-cols-2 gap-2 mt-2">{Object.entries(item.record).filter(([key,value])=>!['description','evidence','category'].includes(key)&&value!==null&&value!==undefined).map(([key,value])=><label key={key} className="text-[11px] text-[#687572]">{key.replace(/[A-Z]/g,char=>` ${char.toLowerCase()}`)}{Array.isArray(value)?<textarea value={value.join('\n')} onChange={event=>updateRecord(index,key,event.target.value)} rows={2} className="mt-1 w-full p-2 rounded border bg-white dark:bg-[#122024] text-xs"/>:<input value={String(value)} onChange={event=>updateRecord(index,key,event.target.value)} className="mt-1 w-full p-2 rounded border bg-white dark:bg-[#122024] text-xs"/>}</label>)}</div></details>}
+            {item.recordType&&<div className="mt-2 rounded-lg bg-[#F7FBFB] dark:bg-[#0E171A] p-2"><div className="text-xs font-semibold text-[#263238] dark:text-white">Generated description · {item.summaryMethod==='gemini'?'Gemini generated':'rule-based fallback'}</div><textarea readOnly={!editing} aria-label={`Generated description for ${item.label}`} value={item.summaryValue||'No description available'} onChange={event=>updateItem(index,{summaryValue:event.target.value})} rows={3} className="mt-1 w-full p-2 rounded-lg border border-[#D8E5E2] dark:border-[#1F333A] bg-white dark:bg-[#122024] text-xs"/><label className="mt-1 flex items-center gap-2 text-xs"><input type="checkbox" checked={item.summaryAccepted||false} onChange={event=>updateItem(index,{summaryAccepted:event.target.checked})}/>Include this description in the profile</label></div>}
+            {item.evidence&&<details className="mt-2"><summary className="cursor-pointer text-xs text-[#2EA396]">Source evidence · {Math.round(item.evidence.confidence*100)}% confidence{item.evidence.needsReview?' · verify':''}</summary><p className="mt-1 text-xs text-[#687572]">Section: {item.evidence.section} · method: {item.evidence.method}</p><blockquote className="mt-1 border-l-2 pl-2 text-xs text-[#687572]">{item.evidence.sourceText||'No source text retained'}</blockquote></details>}</div></div>
+          </div>)}</div>}</section>})}
+          <p className="text-xs text-[#687572] dark:text-[#94A3B8]">Existing list entries are preserved and selected entries are merged without case-insensitive duplicates. For a selected scalar with an existing value, the reviewed resume value replaces it only after you explicitly select it.</p>
+        </>}
+        <div className="text-xs text-[#687572] dark:text-[#94A3B8]">Extraction is not verification. Missing values stay unchanged. Aptitude and communication scores are never extracted from resumes. No semester values are derived from CGPA. Institution, full name, and email are shown for review but not applied through this profile flow.</div>
+      </main>
+      <footer className="p-4 border-t border-[#E4ECEA] dark:border-[#1F333A] flex justify-between"><button onClick={onClose} className="px-4 py-2 text-sm">Cancel</button>{review&&<button disabled={busy||!items.some(item=>item.selected&&item.supported)} onClick={apply} className="px-5 py-2.5 bg-[#2EA396] disabled:opacity-50 text-white rounded-xl text-sm font-semibold">{busy?'Saving...':'Accept Selected Sections'}</button>}</footer>
     </div>
-  );
+  </div>;
 };

@@ -66,19 +66,13 @@ export const Header: React.FC<Props> = ({
             onClick={() => scrollToSection('how-it-works')}
             className="transition-colors hover:text-[#263238] dark:hover:text-[#F1F5F9] cursor-pointer"
           >
-            Readiness AI
+            Readiness
           </button>
           <button
             onClick={() => scrollToSection('why-choose')}
             className="transition-colors hover:text-[#263238] dark:hover:text-[#F1F5F9] cursor-pointer"
           >
             Why ARYA
-          </button>
-          <button
-            onClick={() => scrollToSection('research')}
-            className="transition-colors hover:text-[#263238] dark:hover:text-[#F1F5F9] cursor-pointer"
-          >
-            Research & XAI
           </button>
         </nav>
 

@@ -15,18 +15,10 @@ const ThemeContext = createContext<ThemeContextType>({
 });
 
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [theme, setThemeState] = useState<Theme>(() => {
-    try {
-      const stored = localStorage.getItem('arya_theme');
-      return stored === 'dark' ? 'dark' : 'light';
-    } catch {
-      return 'light';
-    }
-  });
+  const [theme, setThemeState] = useState<Theme>('light');
 
   useEffect(() => {
     try {
-      localStorage.setItem('arya_theme', theme);
       if (theme === 'dark') {
         document.documentElement.classList.add('dark');
         document.body.classList.add('dark-theme');

@@ -1,202 +1,23 @@
-# ARYA AI
+# ARYA AI TalentLink
 
-### Academic Readiness & Youth Analytics AI
+ARYA AI (Academic Readiness & Youth Analytics AI) is a tenant-aware student readiness prototype. The frontend and backend use the existing authenticated full-stack architecture; ML inference and coaching run locally.
 
-> An AI-driven academic and career intelligence platform designed to help students understand their potential, identify skill gaps, improve career readiness, and connect with relevant opportunities.
+**The current ML model is trained on synthetic/demo records only.** It does not predict verified real-world placements and has not been validated on institutional outcomes. See [ML_DATASET_CARD.md](ML_DATASET_CARD.md), [ML_SCHEMA_PROPOSAL.md](ML_SCHEMA_PROPOSAL.md), and [README_FULLSTACK.md](README_FULLSTACK.md) before running the prototype.
 
----
+## Recruiter placement opportunities
 
-## 📌 About ARYA AI
+Recruiters can save drafts, submit structured placement opportunities and upload supporting PDFs. T&P officers review submissions, keep private internal notes, approve or request changes, and publish an explicitly selected set of fields to students and/or faculty. Student and faculty endpoints return audience-specific projections; they do not return recruiter contact fields, internal notes, or document storage paths. Documents are stored under `backend/data/opportunity-documents`, outside the static frontend, with authenticated downloads. Set `OPPORTUNITY_MAX_PDF_BYTES` in the root `.env` to configure the upload limit (default 10 MiB, capped at 25 MiB).
 
-**ARYA AI (Academic Readiness & Youth Analytics AI)** is a student-focused career intelligence platform developed to support students, faculty, Training & Placement (T&P) teams, recruiters, mentors, and university administrators.
+The opportunity tables are created by the idempotent `npm run db:init` command. It executes `CREATE TABLE IF NOT EXISTS` schema statements and does not migrate or delete existing records. Run that command after configuring MySQL, then start the app with `npm run dev`. Do not use `npm run db:migrate` to initialize this feature.
 
-The platform brings together academic and professional student information such as:
+### Local Windows run
 
-- Academic performance
-- Attendance
-- Technical skills
-- Certifications
-- Internships
-- Projects
-- Coding experience
-- Communication abilities
+```powershell
+Set-Location 'D:\My Frontend Projects\ARYA_fixed\arya-talentlink-ml-final'
+npm install
+# Configure the root .env with MYSQL_HOST, MYSQL_PORT, MYSQL_DATABASE, MYSQL_USER and MYSQL_PASSWORD.
+npm run db:init
+npm run dev
+```
 
-Using this information, ARYA AI is designed to provide:
-
-- Placement readiness insights
-- Explainable AI-based recommendations
-- Skill-gap analysis
-- Career-path recommendations
-- Personalized learning roadmaps
-- Placement opportunity support
-- Recruiter candidate filtering and matching
-- Institutional placement analytics
-
-The goal is to help students move from **"Where do I stand?"** to **"What should I do next?"**
-
----
-
-## 🎯 Objectives
-
-ARYA AI aims to:
-
-- Analyze student academic and professional profiles.
-- Estimate student placement and career readiness.
-- Identify important skill gaps.
-- Provide explainable insights behind readiness predictions.
-- Recommend suitable career paths.
-- Generate personalized learning roadmaps.
-- Support recruiters in filtering and ranking candidates.
-- Help Training & Placement teams monitor student readiness.
-- Provide meaningful analytics for academic institutions.
-
----
-
-## 👥 User Roles
-
-### 🎓 Student
-
-Students can:
-
-- Create and manage their profile.
-- View academic and professional information.
-- Monitor placement readiness.
-- Understand their strengths and weaknesses.
-- Explore career paths.
-- Identify skill gaps.
-- Follow personalized learning roadmaps.
-- Track placement opportunities and applications.
-- Upload resumes.
-
-### 👨‍🏫 Faculty / Mentor
-
-Faculty and mentors can:
-
-- Monitor student progress.
-- Review student profiles.
-- Analyze academic and readiness information.
-- Support students with career guidance.
-
-### 🏢 Training & Placement (T&P)
-
-T&P teams can:
-
-- Monitor overall student readiness.
-- Analyze placement-related information.
-- Manage placement opportunities.
-- Review candidate eligibility.
-- Track placement analytics.
-
-### 💼 Recruiter
-
-Recruiters can:
-
-- Define candidate requirements.
-- Apply eligibility filters.
-- Review candidate profiles.
-- Rank suitable candidates.
-- Identify relevant student talent.
-
-### 🏛️ University Admin
-
-Administrators can:
-
-- Monitor institutional analytics.
-- Manage platform-level information.
-- View student and placement insights.
-- Support university-level decision making.
-
----
-
-## 🧠 Core Intelligence
-
-ARYA AI is designed around multiple intelligence modules.
-
-### 📊 Placement Readiness
-
-The system analyzes student attributes to provide a readiness indication based on available academic and professional information.
-
-### 🔍 Explainable AI
-
-The platform is designed to explain the factors contributing to a student's readiness result rather than presenting only a prediction.
-
-The research design includes:
-
-- SHAP
-- LIME
-
-These approaches can be used to understand the contribution of features such as:
-
-- CGPA
-- Attendance
-- Projects
-- Certifications
-- Coding activity
-- Communication score
-
-### 🧩 Skill Gap Analysis
-
-ARYA AI compares a student's existing skills with the requirements of a target career path or opportunity and identifies areas that require improvement.
-
-### 🧭 Career Intelligence
-
-The platform provides career-oriented insights including:
-
-- Career path recommendations
-- Skill-gap identification
-- Learning recommendations
-- Personalized roadmaps
-- Salary-band estimation where applicable
-
-### 🤝 Recruiter Matching
-
-Recruiters can first apply eligibility criteria such as:
-
-- CGPA
-- Backlogs
-- Branch
-
-Eligible candidates can then be ranked using relevant readiness and profile information.
-
----
-
-## 🏗️ System Architecture
-
-```text
-                    ┌───────────────────────┐
-                    │       ARYA AI          │
-                    │   Web Application      │
-                    └───────────┬───────────┘
-                                │
-             ┌──────────────────┼──────────────────┐
-             │                  │                  │
-             ▼                  ▼                  ▼
-        Student            Faculty / T&P       Recruiter
-        Dashboard           Dashboard           Portal
-             │                  │                  │
-             └──────────────────┼──────────────────┘
-                                │
-                                ▼
-                     ┌────────────────────┐
-                     │   Backend / APIs   │
-                     └─────────┬──────────┘
-                               │
-                 ┌─────────────┼─────────────┐
-                 │             │             │
-                 ▼             ▼             ▼
-              Student      Placement      Profile
-               Data          Data          Data
-                 │
-                 ▼
-          ┌────────────────────┐
-          │   AI / ML Engine   │
-          └─────────┬──────────┘
-                    │
-        ┌───────────┼────────────┐
-        ▼           ▼            ▼
-    Readiness    Explainability  Career
-    Prediction    SHAP/LIME      Intelligence
-        │           │            │
-        └───────────┼────────────┘
-                    ▼
-           Personalized Insights
+Manual workflow: sign in as a recruiter, create and submit a real opportunity for T&P review; sign in as a T&P officer in the same institution, review it, select student/faculty audiences and fields, then publish. Sign in as a student or faculty member in that institution to verify only the selected audience projection is visible. Do not use real confidential documents in a development environment.

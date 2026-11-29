@@ -24,15 +24,13 @@ import {
 interface Props {
   currentUser: User | null;
   onNavigateRole: (role: UserRole) => void;
-  onOpenAuth: (mode: 'login' | 'register', defaultRole?: UserRole) => void;
-  onOpenResearch: () => void;
+  onOpenAuth: (mode: 'login' | 'register' | 'institution', defaultRole?: UserRole) => void;
 }
 
 export const LandingPage: React.FC<Props> = ({
   currentUser,
   onNavigateRole,
-  onOpenAuth,
-  onOpenResearch
+  onOpenAuth
 }) => {
   const handleProtectedRoleClick = (role: UserRole) => {
     if (currentUser?.isAuthenticated && currentUser.role === role) {
@@ -62,7 +60,7 @@ export const LandingPage: React.FC<Props> = ({
             </h1>
 
             <p className="text-base sm:text-lg text-[#687572] dark:text-[#94A3B8] max-w-xl leading-relaxed">
-              Transform academic performance, coding activity, and hands-on projects into an explainable placement readiness score. Discover skill gaps, unlock personalized roadmaps, and match with top recruiters.
+              Turn academic progress, skills, and hands-on projects into a clear picture of placement readiness. Discover skill gaps, explore personalized roadmaps, and connect with recruiters.
             </p>
 
             {/* CTAs with authentication requirement */}
@@ -73,6 +71,14 @@ export const LandingPage: React.FC<Props> = ({
               >
                 <span>Explore Student Readiness</span>
                 <ArrowUpRight className="w-5 h-5 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+              </button>
+
+              <button
+                onClick={() => onOpenAuth('institution', 'tnp')}
+                className="flex items-center gap-2 px-5 py-3.5 text-sm font-semibold text-[#2EA396] dark:text-[#58BDB2] bg-[#EAF7F8] dark:bg-[#153430] hover:bg-[#DDF5F0] dark:hover:bg-[#1A4540] border border-[#58BDB2]/30 rounded-2xl shadow-xs transition-colors cursor-pointer"
+              >
+                <Building className="w-4 h-4" />
+                <span>Register Your Institution</span>
               </button>
 
               <button
@@ -88,7 +94,7 @@ export const LandingPage: React.FC<Props> = ({
             <div className="pt-4 flex flex-wrap items-center gap-3 text-xs text-[#687572] dark:text-[#94A3B8]">
               <div className="flex items-center gap-1.5 bg-[#EAF7F8] dark:bg-[#133330] px-3 py-1.5 rounded-xl border border-[#58BDB2]/30 dark:border-[#27665E] text-[#2EA396] dark:text-[#58BDB2] font-semibold">
                 <ShieldCheck className="w-4 h-4" />
-                <span>Explainable XAI Scoring</span>
+                <span>Clear Readiness Insights</span>
               </div>
               <div className="flex items-center gap-1.5 bg-white dark:bg-[#142024] px-3 py-1.5 rounded-xl border border-[#E4ECEA] dark:border-[#1F333A] font-medium text-[#263238] dark:text-[#F1F5F9]">
                 <FileSpreadsheet className="w-4 h-4 text-[#58BDB2]" />
@@ -96,7 +102,7 @@ export const LandingPage: React.FC<Props> = ({
               </div>
               <div className="flex items-center gap-1.5 bg-white dark:bg-[#142024] px-3 py-1.5 rounded-xl border border-[#E4ECEA] dark:border-[#1F333A] font-medium text-[#263238] dark:text-[#F1F5F9]">
                 <CheckCircle2 className="w-4 h-4 text-[#58BDB2]" />
-                <span>Zero Pre-seeded Fake Data</span>
+                <span>Tenant-scoped Student Data</span>
               </div>
             </div>
           </div>
@@ -114,11 +120,6 @@ export const LandingPage: React.FC<Props> = ({
                 referrerPolicy="no-referrer"
               />
 
-              {/* Development note pill ensuring transparency */}
-              <div className="mt-2 py-1.5 px-3 bg-[#EAF7F8] dark:bg-[#10272B] rounded-xl flex items-center justify-between text-[11px] text-[#2EA396] dark:text-[#58BDB2] font-medium border border-[#58BDB2]/20 dark:border-[#204E48]">
-                <span>Build Your Own Future</span>
-                <span className="text-[#687572] dark:text-[#94A3B8]">Official ARYA AI Asset</span>
-              </div>
             </div>
           </div>
         </div>
@@ -146,11 +147,11 @@ export const LandingPage: React.FC<Props> = ({
                 <TrendingUp className="w-6 h-6" />
               </div>
               <h3 className="text-lg font-bold text-[#263238] dark:text-[#F1F5F9] flex items-center justify-between">
-                <span>Explainable Readiness Score</span>
+                <span>Personalized Readiness Assessment</span>
                 <ArrowUpRight className="w-4 h-4 text-[#58BDB2] opacity-0 group-hover:opacity-100 transition-opacity" />
               </h3>
               <p className="text-xs text-[#687572] dark:text-[#94A3B8] leading-relaxed">
-                Calculates a transparent, deterministic readiness estimate from recorded student fields. SHAP/LIME integration is planned for a future model-backed service.
+                Reviews academics, attendance, technical skills, projects, certifications, and coding practice to highlight strengths and areas to improve.
               </p>
             </div>
 
@@ -224,7 +225,6 @@ export const LandingPage: React.FC<Props> = ({
 
             {/* Card 6 */}
             <div
-              onClick={() => handleProtectedRoleClick('admin')}
               className="bg-[#F7FBFB] dark:bg-[#142024] p-8 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] hover:border-[#58BDB2] dark:hover:border-[#58BDB2] transition-all hover:shadow-sm space-y-4 group cursor-pointer"
             >
               <div className="w-12 h-12 rounded-xl bg-[#EAF7F8] dark:bg-[#153430] text-[#58BDB2] flex items-center justify-center group-hover:scale-105 transition-transform">
@@ -253,7 +253,7 @@ export const LandingPage: React.FC<Props> = ({
                   Why Academic Institutions Choose ARYA AI?
                 </h2>
                 <p className="text-sm text-[#687572] dark:text-[#94A3B8] leading-relaxed">
-                  Unlike traditional ERPs that merely store grades, ARYA AI activates student academic and practical data to forecast placement success and provide early intervention.
+                  ARYA AI brings academic and practical profile information together to help students review preparation areas and plan next steps.
                 </p>
               </div>
 
@@ -261,10 +261,10 @@ export const LandingPage: React.FC<Props> = ({
                 <div className="bg-white dark:bg-[#142024] p-5 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] shadow-xs space-y-2">
                   <div className="flex items-center gap-2 text-sm font-bold text-[#263238] dark:text-[#F1F5F9]">
                     <CheckCircle2 className="w-4 h-4 text-[#58BDB2]" />
-                    <span>Explainable AI (XAI)</span>
+                    <span>Clear, Actionable Insights</span>
                   </div>
                   <p className="text-xs text-[#687572] dark:text-[#94A3B8] leading-relaxed">
-                    The current interface shows rule-based factors used in the score. SHAP and LIME are planned and are not implemented in this frontend.
+                    Students can see the strengths and improvement areas behind their readiness assessment, with practical steps to make progress.
                   </p>
                 </div>
 
@@ -335,7 +335,7 @@ export const LandingPage: React.FC<Props> = ({
                 </h2>
 
                 <p className="text-xs sm:text-sm text-[#263238]/80 dark:text-[#E2E8F0]/85 leading-relaxed font-normal">
-                  ARYA AI is an academic intelligence platform designed to help university students prepare smarter for campus placements and technical hiring exams. By unifying academic grades, coding platform metrics, certifications, and mentor notes into a central model, ARYA AI eliminates guesswork from career planning.
+                  ARYA AI is an academic readiness platform for campus placement preparation. It brings together academic records, coding activity, certifications, projects, and mentoring information to support career planning.
                 </p>
 
                 <div className="pt-2 flex flex-wrap gap-3">
@@ -346,12 +346,6 @@ export const LandingPage: React.FC<Props> = ({
                     Open Student Portal
                   </button>
 
-                  <button
-                    onClick={onOpenResearch}
-                    className="px-5 py-2.5 bg-white dark:bg-[#142024] text-[#263238] dark:text-[#F1F5F9] rounded-xl text-xs font-semibold hover:bg-neutral-50 dark:hover:bg-[#1B2B30] border border-[#E4ECEA] dark:border-[#1F333A] transition-colors cursor-pointer"
-                  >
-                    Academic Research Details
-                  </button>
                 </div>
               </div>
 
@@ -394,58 +388,6 @@ export const LandingPage: React.FC<Props> = ({
         </div>
       </section>
 
-      {/* ----------------- RESEARCH, XAI & TRUST SECTION ----------------- */}
-      <section id="research" className="py-16 px-6 bg-[#F7FBFB] dark:bg-[#0F171A] border-t border-[#E4ECEA] dark:border-[#1F333A] transition-colors">
-        <div className="max-w-7xl mx-auto space-y-8">
-          <div className="text-center max-w-2xl mx-auto space-y-2">
-            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#58BDB2]">
-              <ShieldCheck className="w-4 h-4" />
-              <span>Academic Integrity & Research Foundation</span>
-            </div>
-            <h2 className="text-2xl sm:text-3xl font-extrabold text-[#263238] dark:text-[#F1F5F9]">
-              Explainable AI & Machine Learning Pipeline
-            </h2>
-            <p className="text-xs text-[#687572] dark:text-[#94A3B8] leading-relaxed">
-              Designed as a final-year B.Tech engineering capstone project. In accordance with honest empirical guidelines, full real-world validation on held-out institutional cohorts is ongoing.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div className="bg-white dark:bg-[#142024] p-6 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] space-y-3">
-              <span className="text-xs font-semibold text-[#58BDB2]">Phase 1: Feature Extraction</span>
-              <h4 className="text-sm font-bold text-[#263238] dark:text-[#F1F5F9]">Standardized Student Schema</h4>
-              <p className="text-xs text-[#687572] dark:text-[#94A3B8] leading-relaxed">
-                Aggregates 22 attributes across academic metrics (CGPA, backlogs), coding frequency (LeetCode, HackerRank), certifications, project deliverables, and soft skills.
-              </p>
-            </div>
-
-            <div className="bg-white dark:bg-[#142024] p-6 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] space-y-3">
-              <span className="text-xs font-semibold text-[#58BDB2]">Phase 2: Supervised Ensembles</span>
-              <h4 className="text-sm font-bold text-[#263238] dark:text-[#F1F5F9]">Planned ML Architecture</h4>
-              <p className="text-xs text-[#687572] dark:text-[#94A3B8] leading-relaxed">
-                These algorithms are candidates for future evaluation. This frontend has no trained model or placement probability inference.
-              </p>
-            </div>
-
-            <div className="bg-white dark:bg-[#142024] p-6 rounded-2xl border border-[#E4ECEA] dark:border-[#1F333A] space-y-3">
-              <span className="text-xs font-semibold text-[#58BDB2]">Phase 3: Explainability</span>
-              <h4 className="text-sm font-bold text-[#263238] dark:text-[#F1F5F9]">Planned SHAP & LIME Integration</h4>
-              <p className="text-xs text-[#687572] dark:text-[#94A3B8] leading-relaxed">
-                A future evaluated model service may provide SHAP/LIME explanations. Current readiness factors are direct rule descriptions, not feature attributions.
-              </p>
-            </div>
-          </div>
-
-          <div className="text-center pt-2">
-            <button
-              onClick={onOpenResearch}
-              className="text-xs font-semibold text-[#58BDB2] hover:text-[#48a99f] underline underline-offset-4 cursor-pointer"
-            >
-              Read Full Research Methodology & Technical Whitepaper Notes &rarr;
-            </button>
-          </div>
-        </div>
-      </section>
     </div>
   );
 };

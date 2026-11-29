@@ -1,6 +1,8 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { StudentRecord } from '../../types';
 import { placementService } from '../../services/placementService';
+import { apiClient } from '../../services/apiClient';
+import { useDataVersion } from '../../services/dataEvents';
 import { Send, CheckCircle2, Clock, Calendar, ArrowRight, Building } from 'lucide-react';
 
 interface Props {
@@ -9,15 +11,21 @@ interface Props {
 }
 
 export const StudentApplications: React.FC<Props> = ({ student, onNavigateTab }) => {
-  const applications = placementService.getApplicationsByStudent(student.Student_ID);
+  const dataVersion = useDataVersion();
+  const [applications, setApplications] = useState(placementService.getApplicationsByStudent(student.Student_ID));
+  useEffect(() => {
+    setApplications(placementService.getApplicationsByStudent(student.Student_ID));
+  }, [dataVersion, student.Student_ID]);
 
   const getStageColor = (status: string) => {
     switch (status) {
       case 'Selected':
         return 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800/60';
-      case 'Technical Interview':
-      case 'Assessment Round':
+      case 'Interview':
+      case 'Under Review':
         return 'bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300 border-blue-200 dark:border-blue-800/60';
+      case 'Rejected':
+        return 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-900/60';
       case 'Shortlisted':
         return 'bg-[#EAF7F8] dark:bg-[#122D29] text-[#2EA396] dark:text-[#58BDB2] border-[#58BDB2]/30 dark:border-[#27665E]';
       default:
@@ -76,7 +84,7 @@ export const StudentApplications: React.FC<Props> = ({ student, onNavigateTab })
                   <div className="flex items-center gap-3 text-[11px] text-[#687572] dark:text-[#94A3B8]">
                     <span className="flex items-center gap-1">
                       <Calendar className="w-3 h-3 text-[#58BDB2]" />
-                      <span>Applied on {app.appliedDate}</span>
+                      <span>Applied on {app.appliedAt ? new Date(app.appliedAt).toLocaleString() : app.appliedDate}</span>
                     </span>
                     <span>·</span>
                     <span className="font-mono font-bold text-[#263238] dark:text-[#F1F5F9]">{app.packageLPA}</span>
@@ -94,6 +102,8 @@ export const StudentApplications: React.FC<Props> = ({ student, onNavigateTab })
                   </span>
                 </div>
               </div>
+
+              {(app.resumeFileNameSnapshot||app.resumeFileName)&&<div className="rounded-lg border border-[#E4ECEA] dark:border-[#1F333A] px-3 py-2 text-xs"><strong>Submitted resume:</strong> {app.resumeLabelSnapshot||app.resumeFileNameSnapshot||app.resumeFileName} · {app.resumeTargetRoleSnapshot||'General'}<div className="text-[#687572] dark:text-[#94A3B8]">File: {app.resumeFileNameSnapshot||app.resumeFileName}</div>{app.resumeId&&<a href={apiClient.applicationResumeUrl(app.id)} target="_blank" rel="noreferrer" className="text-[#2EA396] underline">View submitted resume</a>}</div>}
 
               {/* Stage Notes from T&P or Recruiter */}
               <div className="p-3.5 rounded-xl bg-[#F7FBFB] dark:bg-[#0E171A] border border-[#E4ECEA] dark:border-[#1F333A] text-xs space-y-1">

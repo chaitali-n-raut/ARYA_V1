@@ -1,16 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { User, StudentRecord, UserRole } from './types';
 import { authService } from './services/authService';
-import { authApiService } from './services/authApiService';
 import { studentService } from './services/studentService';
 import { placementService } from './services/placementService';
+import { useDataVersion } from './services/dataEvents';
+import { loadWorkspaceData, clearWorkspaceData } from './services/workspaceData';
 
 // Common Components
 import { RoleSwitcherBanner } from './components/common/RoleSwitcherBanner';
 import { Header } from './components/common/Header';
 import { Footer } from './components/common/Footer';
 import { AuthModal } from './components/auth/AuthModal';
-import { ResearchModal } from './components/research/ResearchModal';
+import { CollegeIdentityBar } from './components/common/CollegeIdentityBar';
 
 // Landing
 import { LandingPage } from './components/landing/LandingPage';
@@ -32,7 +33,6 @@ import { StudentNotifications } from './components/student/StudentNotifications'
 import { FacultyPortal } from './components/faculty/FacultyPortal';
 import { TnpPortal } from './components/tnp/TnpPortal';
 import { RecruiterPortal } from './components/recruiter/RecruiterPortal';
-import { AdminPortal } from './components/admin/AdminPortal';
 
 import { ShieldAlert, ArrowRight, LogIn } from 'lucide-react';
 
@@ -41,56 +41,62 @@ export default function App() {
   const [currentView, setCurrentView] = useState<string>('landing');
   const [studentTab, setStudentTab] = useState<string>('dashboard');
   const [currentStudent, setCurrentStudent] = useState<StudentRecord | null>(null);
+  const [backendReady, setBackendReady] = useState(false);
 
   // Modals
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [authMode, setAuthMode] = useState<'login' | 'register' | 'institution'>('login');
   const [authDefaultRole, setAuthDefaultRole] = useState<UserRole>('student');
-  const [researchModalOpen, setResearchModalOpen] = useState(false);
 
   // Authorization barrier alert
   const [authBarrierMessage, setAuthBarrierMessage] = useState<string | null>(null);
-  const [loginStatusMessage, setLoginStatusMessage] = useState<string | null>(null);
 
   // Unread notifications count
   const [unreadNotifs, setUnreadNotifs] = useState(0);
 
-  // Subscribe to auth state
+  // Bootstrap the server-backed session and tenant-scoped data. No browser storage is used.
   useEffect(() => {
-    if (authApiService.isConfigured()) {
-      void authApiService.getSession().then((result) => {
-        if (result.success && result.data.user.emailVerified) {
-          authService.setServerUser(result.data.user);
-        } else {
-          authService.setServerUser(null);
-        }
-      });
-    }
+    let active = true;
+    (async () => {
+      await authService.init();
+      if (authService.isAuthenticated()) {
+        await loadWorkspaceData();
+        // Import batches are loaded lazily by faculty/T&P views; they are still server-backed.
+      }
+      if (active) setBackendReady(true);
+    })();
+
+
+  }, []);
+
+  // Subscribe to auth state. Authentication is server-backed through the HttpOnly session cookie.
+  useEffect(() => {
     const unsubscribe = authService.subscribe((user) => {
       setCurrentUser(user);
-      if (user && user.isAuthenticated && user.role === 'student') {
-        const stuId = user.studentId || `STU-${(user.id || '2026').slice(-4)}`;
-        let stu = studentService.getStudentById(stuId);
-        if (!stu) {
-          stu = studentService.createRawStudent(stuId, user.name, user.email, user.department);
-        }
-        setCurrentStudent(stu);
+      if (user && user.isAuthenticated) {
+        // Fresh sign-in / registration: fetch this account's data from the server, then bind the student profile.
+        void loadWorkspaceData().then(() => {
+          if (user.role === 'student') {
+            const stuId = user.studentId || `STU-${(user.id || '2026').slice(-4)}`;
+            const stu = studentService.getStudentById(stuId) || studentService.createRawStudent(stuId, user.name, user.email, user.department);
+            setCurrentStudent(stu);
+          }
+        });
       } else {
+        // Signed out: never keep the previous account's records in memory.
+        clearWorkspaceData();
         setCurrentStudent(null);
       }
     });
-
-    return () => unsubscribe();
+    return unsubscribe;
   }, []);
 
   // Update student record reference whenever current user changes
   useEffect(() => {
     if (currentUser && currentUser.isAuthenticated && currentUser.role === 'student') {
       const stuId = currentUser.studentId || `STU-${(currentUser.id || '2026').slice(-4)}`;
-      let stu = studentService.getStudentById(stuId);
-      if (!stu) {
-        stu = studentService.createRawStudent(stuId, currentUser.name, currentUser.email, currentUser.department);
-      }
+      const stu = studentService.getStudentById(stuId);
+      if (!stu) return; // this sign-in's data is still loading; the post-load step binds the profile
       setCurrentStudent(stu);
 
       // Check unread notifications
@@ -99,7 +105,43 @@ export default function App() {
     }
   }, [currentUser]);
 
-  const refreshStudentState = () => {
+  // Keep the logged-in student's profile + notification badge in sync with the shared database
+  const appDataVersion = useDataVersion();
+  useEffect(() => {
+    if (currentUser && currentUser.isAuthenticated && currentUser.role === 'student') {
+      const stuId = currentUser.studentId || `STU-${(currentUser.id || '2026').slice(-4)}`;
+      const rec =
+        studentService.getStudentById(stuId) ||
+        studentService.createRawStudent(stuId, currentUser.name, currentUser.email, currentUser.department);
+      setCurrentStudent(rec);
+      setUnreadNotifs(placementService.getNotificationsForStudent(rec.Student_ID).filter((n) => !n.read).length);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appDataVersion]);
+
+  // The registered account name is the canonical identity for this student's profile.
+  useEffect(() => {
+    const registeredName = currentUser?.name.trim();
+    if (
+      currentUser?.isAuthenticated &&
+      currentUser.role === 'student' &&
+      currentStudent &&
+      registeredName &&
+      currentStudent.Full_Name !== registeredName
+    ) {
+      void studentService.updateStudent({
+        ...currentStudent,
+        Full_Name: registeredName
+      }).catch((error) => console.error('Could not synchronize the registered student name:', error));
+    }
+  }, [currentUser, currentStudent]);
+
+  const refreshStudentState = (updated?: StudentRecord) => {
+    if (updated) {
+      studentService.updateLocalStudent(updated);
+      setCurrentStudent(updated);
+      return;
+    }
     if (currentStudent) {
       const refreshed = studentService.getStudentById(currentStudent.Student_ID);
       if (refreshed) setCurrentStudent(refreshed);
@@ -147,7 +189,7 @@ export default function App() {
     handleNavigateView(role);
   };
 
-  const handleOpenAuth = (mode: 'login' | 'register', defaultRole?: UserRole) => {
+  const handleOpenAuth = (mode: 'login' | 'register' | 'institution', defaultRole?: UserRole) => {
     setAuthMode(mode);
     if (defaultRole) {
       setAuthDefaultRole(defaultRole);
@@ -157,12 +199,15 @@ export default function App() {
   };
 
   const handleLogout = () => {
-    if (authApiService.isConfigured()) void authApiService.logout();
-    authService.logout();
+    void authService.logout();
     setCurrentView('landing');
     setAuthBarrierMessage(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  if (!backendReady) {
+    return <div className="min-h-screen flex items-center justify-center bg-[#F7FBFB] dark:bg-[#0B1215]"><div className="text-sm text-[#687572]">Connecting to ARYA backend…</div></div>;
+  }
 
   return (
     <div className="min-h-screen bg-[#F7FBFB] dark:bg-[#0B1215] text-[#263238] dark:text-[#F1F5F9] flex flex-col font-sans scroll-smooth transition-colors">
@@ -206,12 +251,10 @@ export default function App() {
               currentUser={currentUser}
               onNavigateRole={handleNavigateRole}
               onOpenAuth={handleOpenAuth}
-              onOpenResearch={() => setResearchModalOpen(true)}
             />
           </main>
           <Footer
             onNavigateRole={handleNavigateRole}
-            onOpenResearch={() => setResearchModalOpen(true)}
           />
         </div>
       )}
@@ -220,6 +263,7 @@ export default function App() {
       {currentView === 'student' && (
         currentUser && currentUser.isAuthenticated && currentUser.role === 'student' && currentStudent ? (
           <div className="flex-1 flex flex-col">
+            <CollegeIdentityBar currentUser={currentUser} />
             <StudentLayout
               currentUser={currentUser}
               student={currentStudent}
@@ -231,16 +275,15 @@ export default function App() {
               {studentTab === 'dashboard' && (
                 <StudentDashboard
                   student={currentStudent}
+                  welcomeName={currentUser.name}
                   onNavigateTab={(tab) => setStudentTab(tab)}
-                  onUpdateStudent={(updated) => {
-                    studentService.updateStudent(updated);
-                    refreshStudentState();
-                  }}
+                  onUpdateStudent={(updated) => refreshStudentState(updated)}
                 />
               )}
               {studentTab === 'profile' && (
                 <StudentProfile
                   student={currentStudent}
+                  registeredName={currentUser.name}
                   onUpdateSuccess={refreshStudentState}
                 />
               )}
@@ -248,7 +291,6 @@ export default function App() {
                 <StudentReadiness
                   student={currentStudent}
                   onNavigateTab={(tab) => setStudentTab(tab)}
-                  onOpenResearch={() => setResearchModalOpen(true)}
                 />
               )}
               {studentTab === 'skillgap' && (
@@ -270,6 +312,7 @@ export default function App() {
                 <StudentPlacements
                   student={currentStudent}
                   onNavigateTab={(tab) => setStudentTab(tab)}
+                  onStudentUpdated={updated=>refreshStudentState(updated)}
                 />
               )}
               {studentTab === 'applications' && (
@@ -307,6 +350,7 @@ export default function App() {
       {currentView === 'faculty' && (
         currentUser && currentUser.isAuthenticated && currentUser.role === 'faculty' ? (
           <div className="flex-1">
+            <CollegeIdentityBar currentUser={currentUser} />
             <FacultyPortal currentUser={currentUser} />
           </div>
         ) : (
@@ -323,6 +367,7 @@ export default function App() {
       {currentView === 'tnp' && (
         currentUser && currentUser.isAuthenticated && currentUser.role === 'tnp' ? (
           <div className="flex-1">
+            <CollegeIdentityBar currentUser={currentUser} />
             <TnpPortal currentUser={currentUser} />
           </div>
         ) : (
@@ -339,6 +384,7 @@ export default function App() {
       {currentView === 'recruiter' && (
         currentUser && currentUser.isAuthenticated && currentUser.role === 'recruiter' ? (
           <div className="flex-1">
+            <CollegeIdentityBar currentUser={currentUser} />
             <RecruiterPortal currentUser={currentUser} />
           </div>
         ) : (
@@ -351,29 +397,12 @@ export default function App() {
         )
       )}
 
-      {/* ----------------- PROTECTED ADMIN PORTAL ----------------- */}
-      {currentView === 'admin' && (
-        currentUser && currentUser.isAuthenticated && currentUser.role === 'admin' ? (
-          <div className="flex-1">
-            <AdminPortal currentUser={currentUser} />
-          </div>
-        ) : (
-          <UnauthorizedBarrier
-            requiredRole="admin"
-            currentUser={currentUser}
-            onOpenAuth={() => handleOpenAuth('login', 'admin')}
-            onReturnHome={() => setCurrentView('landing')}
-          />
-        )
-      )}
-
       {/* Global Modals */}
       <AuthModal
         isOpen={authModalOpen}
         initialMode={authMode}
         initialRole={authDefaultRole}
         onClose={() => setAuthModalOpen(false)}
-        onLoginStatus={setLoginStatusMessage}
         onSuccess={(authenticatedRole) => {
           // Immediately redirect to the authorized role page
           setCurrentView(authenticatedRole);
@@ -381,19 +410,6 @@ export default function App() {
         }}
       />
 
-      {loginStatusMessage && (
-        <div role="status" className="fixed bottom-5 right-5 z-[60] max-w-sm rounded-xl border border-[#58BDB2]/30 bg-white dark:bg-[#142024] px-4 py-3 text-xs text-[#263238] dark:text-[#F1F5F9] shadow-lg">
-          <div className="flex items-start justify-between gap-3">
-            <span>{loginStatusMessage}</span>
-            <button type="button" onClick={() => setLoginStatusMessage(null)} aria-label="Dismiss login status" className="text-[#687572] hover:text-[#263238]">×</button>
-          </div>
-        </div>
-      )}
-
-      <ResearchModal
-        isOpen={researchModalOpen}
-        onClose={() => setResearchModalOpen(false)}
-      />
     </div>
   );
 }
